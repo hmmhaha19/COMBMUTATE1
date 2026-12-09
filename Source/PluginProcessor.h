@@ -34,6 +34,10 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // Gemeinsame Hilfen fuer den Pitch-Regler (Verarbeitung und Anzeige im Editor)
+    static float quantisePitch (float v, int quantMode, bool clocked);   // quantMode: 0 Free, 1 Semitone/Divisions, 2 Octave
+    static float clockBeats (float pitch);                              // Taktperiode in Vierteln (Clock-Modus)
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 

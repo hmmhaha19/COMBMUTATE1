@@ -13,10 +13,6 @@ namespace
     const juce::Colour accent   (0xffe8a33d);
     const juce::Colour cellOff  (0xff1f242b);
 
-    // Panel-Nachbau: fuenf Spalten wie auf dem Serratus (links Etch, dann Comb, Mitte Pitch, Dist, rechts Melt)
-    constexpr int panelX = 456, panelY = 16, panelW = 640, panelH = 560;
-    constexpr int colX[5] = { 514, 635, 776, 917, 1038 };
-
     struct KnobSpec { const char* id; const char* name; int sec; bool bipolar; const char* tip; };
 
     // Reihenfolge: 0 Pitch ... 5 Flow (Comb), 6-7 Rend/Bind, 8-9 Etch/Q, 10-11 Melt/Seep, 12 Leech, 13-16 Pegel
@@ -435,26 +431,6 @@ void CombMutateEditor::paint (juce::Graphics& g)
         g.setColour (secCol[f.sec]);
         g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
         g.drawText (f.title, f.r.getX() + 10, f.r.getY() + 3, f.r.getWidth() - 20, 14, juce::Justification::centredLeft);
-    }
-
-    // Panel (Anordnung wie beim Serratus)
-    {
-        const auto pr = juce::Rectangle<float> ((float) panelX, (float) panelY, (float) panelW, (float) panelH);
-        g.setColour (juce::Colour (0xff0e1013));
-        g.fillRoundedRectangle (pr, 14.0f);
-        g.setColour (juce::Colour (0xff2a2f37));
-        g.drawRoundedRectangle (pr, 14.0f, 1.2f);
-
-        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.setColour (secCol[0]);
-        g.drawText ("COMB", colX[1] - 40, 322, 80, 16, juce::Justification::centred);
-        g.setColour (secCol[1]);
-        g.drawText ("DIST", colX[3] - 40, 322, 80, 16, juce::Justification::centred);
-
-        g.setFont (juce::FontOptions (10.0f));
-        g.setColour (juce::Colours::grey);
-        for (int c : { 0, 3, 4 })
-            g.drawText ("ROUTE", colX[c] - 52, 494, 104, 12, juce::Justification::centred);
     }
 
     // Grosse Beschriftung wie auf dem Panel

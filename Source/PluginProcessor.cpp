@@ -6,15 +6,10 @@ namespace
     const char* modIds[13] = { "m_feed", "m_matter", "m_ebb", "m_flow", "m_rend", "m_bind", "m_melt", "m_seep",
                                "m_etch", "m_q", "m_leech", "m_orbit", "m_pitch" };
 
-    // Clock-Modus: zehn Verhaeltnisse zur Taktperiode (Pitch-Regler 0..9), danach linear im Logarithmus fortgesetzt
+    // Clock-Modus: Verzoegerung in Sekunden aus Tempo und Teilung (Pitch-Regler)
     float clockDelaySeconds (float pitch, double bpm)
     {
-        static const float ratio[10] = { 32.0f, 24.0f, 16.0f, 12.0f, 8.0f, 4.0f, 2.0f, 1.0f, 1.0f / 1.5f, 0.5f };
-        const float x = juce::jlimit (0.0f, 10.0f, pitch);
-        const int i = juce::jmin ((int) x, 8);
-        const float f = x - (float) i;
-        const float r = std::exp (std::log (ratio[i]) + f * (std::log (ratio[i + 1]) - std::log (ratio[i])));
-        return juce::jlimit (0.05f, 21.8f, (float) (60.0 / bpm) * r);
+        return juce::jlimit (0.05f, 21.8f, (float) (60.0 / bpm) * CombMutateProcessor::clockBeats (pitch));
     }
 
     juce::String algoName (bool comb, float v)
@@ -22,6 +17,35 @@ namespace
         const int i = juce::jlimit (0, 8, (int) std::lround (v));
         return juce::String (comb ? cm::combName (i) : cm::mutationName (i));
     }
+}
+
+// Clock-Modus: zehn Verhaeltnisse zur Taktperiode (Pitch-Regler 0..9), danach linear im Logarithmus fortgesetzt
+float CombMutateProcessor::clockBeats (float pitch)
+{
+    static const float ratio[10] = { 32.0f, 24.0f, 16.0f, 12.0f, 8.0f, 4.0f, 2.0f, 1.0f, 1.0f / 1.5f, 0.5f };
+    const float x = juce::jlimit (0.0f, 10.0f, pitch);
+    const int i = juce::jmin ((int) x, 8);
+    const float f = x - (float) i;
+    return std::exp (std::log (ratio[i]) + f * (std::log (ratio[i + 1]) - std::log (ratio[i])));
+}
+
+float CombMutateProcessor::quantisePitch (float v, int q, bool clocked)
+{
+    if (clocked)   // Divisions rastet auf jedes Verhaeltnis, Octave nur auf binaere
+    {
+        if (q == 1) return juce::jlimit (0.0f, 9.0f, std::round (v));
+        if (q == 2)
+        {
+            static const float bin[7] = { 0.0f, 2.0f, 4.0f, 5.0f, 6.0f, 7.0f, 9.0f };
+            float best = bin[0];
+            for (float b : bin) if (std::abs (b - v) < std::abs (best - v)) best = b;
+            return best;
+        }
+        return v;
+    }
+    if (q == 1) return std::round (v * 12.0f) / 12.0f;
+    if (q == 2) return std::round (v);
+    return v;
 }
 
 const char* CombMutateProcessor::idFor (int i)
@@ -206,25 +230,7 @@ float CombMutateProcessor::targetFor (int i) const
     {
         case smComb: return pCombMorph->load() < 0.5f ? std::round (v) : v;
         case smMut:  return pMutMorph->load()  < 0.5f ? std::round (v) : v;
-        case smPitch:
-        {
-            const int q = (int) pQuant->load();
-            if (clockedNow)   // Clock-Modus: Divisions rastet auf jedes Verhaeltnis, Octave nur auf binaere
-            {
-                if (q == 1) return juce::jlimit (0.0f, 9.0f, std::round (v));
-                if (q == 2)
-                {
-                    static const float bin[7] = { 0.0f, 2.0f, 4.0f, 5.0f, 6.0f, 7.0f, 9.0f };
-                    float best = bin[0];
-                    for (float b : bin) if (std::abs (b - v) < std::abs (best - v)) best = b;
-                    return best;
-                }
-                return v;
-            }
-            if (q == 1) return std::round (v * 12.0f) / 12.0f;
-            if (q == 2) return std::round (v);
-            return v;
-        }
+        case smPitch: return quantisePitch (v, (int) pQuant->load(), clockedNow);
         case smIn:
         case smOut:  return juce::Decibels::decibelsToGain (v);
         default:     return v;
