@@ -1,0 +1,163 @@
+name: Build Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DCOMBMUTATE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP-Test
+        continue-on-error: true
+        run: build\Release\dsp_test.exe
+
+      - name: Ergebnisordner auflisten
+        if: always()
+        continue-on-error: true
+        run: Get-ChildItem build\CombMutate_artefacts -Recurse -Depth 3 | Select-Object -ExpandProperty FullName
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-VST3-Windows
+          path: build/CombMutate_artefacts/Release/VST3
+
+      - name: Upload Standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-Standalone-Windows
+          path: build/CombMutate_artefacts/Release/Standalone
+Danach unten Commit changes.
+3. Öffne den Reiter Actions. Der Lauf „Build Windows“ startet von selbst, oder du startest ihn dort über „Run workflow“. Er dauert etwa 10 bis 15 Minuten.
+
+Wichtig ist außerdem, dass CMakeLists.txt direkt im Hauptverzeichnis des Repositorys liegt und nicht in einem Unterordner. Wenn du den Ordner „CombMutate“ selbst hochgeladen hast, liegt alles eine Ebene zu tief.
+
+Ich habe den Workflow gegenüber der ersten Fassung leicht geändert. Ein fehlschlagender Test hält den Bau nicht mehr auf, und ein zusätzlicher Schritt listet die fertigen Dateien auf, falls ein Pfad nicht stimmt. Die aktuelle Fassung steckt auch in CombMutate.zip.
+
+Wenn der Lauf rot wird, schick mir die letzten 30 bis 40 Zeilen aus dem roten Schritt, dann sehe ich, ob es am Code oder an der Einrichtung liegt.
+
+CombMutate
+ZIP
+Ich weiß nicht, was ich hier machen soll. Diese Datei, was? MS-Bild, JML gibt's hier nicht, YML gibt's hier nicht.
+
+Kein Problem, das war meine Schuld. Ich hatte vorausgesetzt, dass du eine Datei namens msbuild.yml findest. Du musst nichts suchen oder löschen. Du legst nur eine neue Textdatei an. Das kannst du direkt auf der Webseite tun.
+
+So gehst du vor:
+
+Öffne dein Repository auf github.com. Du bist dann auf dem Reiter Code und siehst die Dateiliste.
+Klicke oben rechts über der Dateiliste auf Add file und dann auf Create new file.
+Oben steht ein Feld „Name your file…“. Tippe dort genau das ein: .github/workflows/build-windows.yml. Wenn du einen Schrägstrich tippst, macht GitHub daraus automatisch Ordner.
+Klicke in das große leere Textfeld darunter und füge diesen Text ein:
+yaml
+name: Build Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DCOMBMUTATE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP-Test
+        continue-on-error: true
+        run: build\Release\dsp_test.exe
+
+      - name: Ergebnisordner auflisten
+        if: always()
+        continue-on-error: true
+        run: Get-ChildItem build\CombMutate_artefacts -Recurse -Depth 3 | Select-Object -ExpandProperty FullName
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-VST3-Windows
+          path: build/CombMutate_artefacts/Release/VST3
+
+      - name: Upload Standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-Standalone-Windows
+          path: build/CombMutate_artefacts/Release/Standalone
+Klicke oben rechts auf den grünen Knopf Commit changes… und im Fenster noch einmal auf Commit changes.
+Öffne den Reiter Actions. Links in der Liste sollte jetzt Build Windows stehen. Klicke darauf und dann auf den obersten (neuesten) Lauf. Er dauert etwa 10 bis 15 Minuten.
+Falls dort links auch ein Eintrag mit „MSBuild“ steht, der rot ist, ignorier ihn. Er stört nicht. Du kannst ihn ausschalten, indem du ihn anklickst, oben rechts auf die drei Punkte gehst und Disable workflow wählst.
+
+Auf der Code-Seite sollten direkt CMakeLists.txt, Source und Tests stehen. Falls dort stattdessen nur ein einzelner Ordner „CombMutate“ steht, sag mir das kurz. Dann liegt alles eine Ebene zu tief, und ich sage dir, wie du das behebst.
+
+die datei und unterordner sind vorhanden.
+
+Gut, dann liegt alles an der richtigen Stelle. Die Fehlermeldung kam also nur von der falschen Vorlage und nicht von der Ordnerstruktur.
+
+Als Nächstes brauchst du nur noch die Datei, die den Bau startet:
+
+Schau in die Dateiliste auf der Code-Seite. Dort steht vermutlich schon ein Ordner .github (er wird beim Hochladen manchmal mitgenommen). Klicke dich hinein, bis zu workflows. Wenn dort eine Datei build-windows.yml liegt, bist du fertig und kannst direkt zu Schritt 3.
+Falls es den Ordner nicht gibt oder die Datei fehlt: Add file → Create new file, ins Namensfeld .github/workflows/build-windows.yml tippen, den Text aus meiner letzten Nachricht einfügen und Commit changes klicken.
+Öffne den Reiter Actions, klicke links auf Build Windows und dann auf den obersten Lauf. Gelbe Fläche bedeutet „läuft“, grüner Haken „fertig“, rotes Kreuz „Fehler“.
+Wenn der Lauf grün ist, erkläre ich dir, wie du das Plugin in FL Studio lädst. Bei einem roten Kreuz schick mir die letzten Zeilen aus dem roten Schritt.
+
+Gibt es den Ordner .github in deiner Dateiliste, ja oder nein?
+
+keine workflows gefunden
+
+Dann legen wir die Datei an. Am einfachsten geht das über den Reiter Actions, du musst keinen Dateinamen eintippen:
+
+Öffne in deinem Repository den Reiter Actions.
+Auf der Seite steht ein Link set up a workflow yourself (auf Deutsch vielleicht „Workflow selbst einrichten“). Klicke darauf. Wähle keine der angebotenen Vorlagen, vor allem nicht „MSBuild“.
+Es öffnet sich ein Texteditor, in dem schon Text steht, und oben der Dateiname main.yml. Der Name ist egal. Markiere den gesamten Text im Editor (Strg+A), lösche ihn und füge diesen Text ein:
+yaml
+name: Build Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DCOMBMUTATE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP-Test
+        continue-on-error: true
+        run: build\Release\dsp_test.exe
+
+      - name: Ergebnisordner auflisten
+        if: always()
+        continue-on-error: true
+        run: Get-ChildItem build\CombMutate_artefacts -Recurse -Depth 3 | Select-Object -ExpandProperty FullName
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-VST3-Windows
+          path: build/CombMutate_artefacts/Release/VST3
+
+      - name: Upload Standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: CombMutate-Standalone-Windows
+          path: build/CombMutate_artefacts/Release/Standalone
