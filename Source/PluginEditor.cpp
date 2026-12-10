@@ -2,10 +2,11 @@
 
 namespace
 {
-    // Gruppen: 0 Comb, 1 Mutation, 2 Etch, 3 Reverb, 4 Leech, 5 Pegel, 6 Freeze, 7 Mod-Bus
-    const juce::Colour secCol[8] = {
+    // Gruppen: 0 Comb, 1 Mutation, 2 Etch, 3 Reverb, 4 Leech, 5 Pegel, 6 Freeze, 7 Mod-Bus, 8 Naturdaten
+    const juce::Colour secCol[9] = {
         juce::Colour (0xffe8a33d), juce::Colour (0xffd0568c), juce::Colour (0xff3fb8c9), juce::Colour (0xff5b8def),
-        juce::Colour (0xff6fbf73), juce::Colour (0xffb8c0cc), juce::Colour (0xff8fd3ff), juce::Colour (0xffa37cf0)
+        juce::Colour (0xff6fbf73), juce::Colour (0xffb8c0cc), juce::Colour (0xff8fd3ff), juce::Colour (0xffa37cf0),
+        juce::Colour (0xff4fd1a5)
     };
 
     const juce::Colour bgTop    (0xff15181d);
@@ -16,7 +17,7 @@ namespace
     struct KnobSpec { const char* id; const char* name; int sec; bool bipolar; const char* tip; };
 
     // Reihenfolge: 0 Pitch ... 5 Flow (Comb), 6-7 Rend/Bind, 8-9 Etch/Q, 10-11 Melt/Seep, 12 Leech, 13-16 Pegel
-    const KnobSpec knobSpecs[17] = {
+    const KnobSpec knobSpecs[23] = {
         { "pitch", "Pitch", 0, false, "Tonhoehe des Kamms ueber 10 Oktaven. Im Clock-Modus waehlt der Regler eine Teilung der Taktperiode." },
         { "feed", "Feed", 0, true, "Rueckkopplung. Links der Mitte invertiert, rechts positiv, in der Mitte still. Ab etwa 9 bzw. 15 Uhr schwingt die Schleife von selbst." },
         { "orbit", "Orbit", 0, false, "Stereo-Crossfeed-Winkel in der Schleife, eine volle Drehung. 0 Grad = normal, 180 Grad = Phasenumkehr." },
@@ -33,7 +34,13 @@ namespace
         { "inlvl", "In Lvl", 5, true, "Eingangspegel in dB, 0 dB in der Mitte." },
         { "mix", "Mix", 5, false, "Dry / Wet." },
         { "output", "Out Lvl", 5, false, "Ausgangspegel in dB." },
-        { "bankclip", "Bank Clip", 5, false, "Clipper am Ausgang der Etch-Filterbank (nur im Etch Mode Filterbank)." }
+        { "bankclip", "Bank Clip", 5, false, "Clipper am Ausgang der Etch-Filterbank (nur im Etch Mode Filterbank)." },
+        { "natamt", "Amount", 8, false, "Tiefe des Naturdaten-Ziels: bei Excite die Lautstaerke der Daten im Kamm, bei Pitch/Feed/Mutation/Comb/Matter die Modulationstiefe, bei Tune der Anteil der verfolgten Tonhoehe." },
+        { "natpitch", "Drive Pitch", 8, true, "Tonhoehe der Daten fuer das Ziel in Halbtoenen (plus/minus 24 = zwei Oktaven). Im Modus Shifter bleibt das Tempo der Daten, bei Varispeed aendert es sich mit." },
+        { "natmix", "Nat Mix", 8, false, "Mischung zwischen Ausgangssignal (ganz links) und Naturdaten (ganz rechts), unabhaengig vom Ziel. Die Gesamtlautstaerke bleibt etwa gleich." },
+        { "natmixpitch", "Mix Pitch", 8, true, "Tonhoehe der beigemischten Daten in Halbtoenen (plus/minus 36 = drei Oktaven). Im Modus Shifter bleibt das Tempo der Daten, bei Varispeed aendert es sich mit." },
+        { "natmixshift", "Mix Shift", 8, true, "Frequenzschieber fuer die beigemischten Daten: verschiebt alle Frequenzen um denselben Betrag in Hz, klingt metallisch und unharmonisch." },
+        { "natsens", "Sens", 8, false, "Empfindlichkeit der Ereigniserkennung (nur beim Ziel Trigger): links nur starke Ereignisse, rechts auch kleine." }
     };
 
     struct ToggleSpec { const char* id; const char* name; const char* tip; };
@@ -87,7 +94,7 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
         const auto& sp = knobSpecs[i];
         const auto col = secCol[sp.sec];
 
-        const int boxW = (i == 13 || i == 14) ? 72 : (i >= 15 ? 50 : 84);
+        const int boxW = (i == 13 || i == 14) ? 72 : (i == 15 || i == 16) ? 50 : 84;
         styleSlider (k.slider, col, boxW, 16);
         k.slider.getProperties().set ("bipolar", sp.bipolar);
         k.slider.setTooltip (sp.tip);
@@ -177,7 +184,56 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     knobs[0].slider.valueFromTextFunction = [this] (const juce::String& t) { return pitchFromText (t); };
     knobs[0].slider.updateText();
 
-    setSize (1120, 710);
+    knobs[17].hint.setText ("Target", juce::dontSendNotification);
+    knobs[18].hint.setText ("Target", juce::dontSendNotification);
+    knobs[19].hint.setText ("Output", juce::dontSendNotification);
+    knobs[20].hint.setText ("Output", juce::dontSendNotification);
+    knobs[21].hint.setText ("Output", juce::dontSendNotification);
+    knobs[22].hint.setText ("Trigger", juce::dontSendNotification);
+
+    // Naturdaten: Quelle und Ziel als Auswahlfelder, eigene Aufnahme ueber "Load..."
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter ("natsrc")))
+        natSrcBox.addItemList (c->choices, 1);
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter ("natdest")))
+        natDestBox.addItemList (c->choices, 1);
+    natSrcBox.setTooltip ("Quelle: zehn feste Naturdaten (rechnerisch nachgebildet und hoerbar gemacht) oder eine eigene Aufnahme.");
+    natDestBox.setTooltip ("Ziel: Excite = Daten speisen den Kamm. Tune = Kamm folgt der Tonhoehe der Daten. Pitch, Feed, Mutation, Comb, Matter = Huellkurve der Daten moduliert den Parameter. Trigger = jedes erkannte Ereignis (Blitz, Beben, Anschlag) loest einen Impuls im Kamm aus. Off = Daten nur beimischen.");
+    addAndMakeVisible (natSrcBox);
+    addAndMakeVisible (natDestBox);
+    natSrcAtt = std::make_unique<Apvts::ComboBoxAttachment> (proc.apvts, "natsrc", natSrcBox);
+    natDestAtt = std::make_unique<Apvts::ComboBoxAttachment> (proc.apvts, "natdest", natDestBox);
+
+    natLoadButton.setTooltip ("Eigene Aufnahme laden: Audiodatei (wav, aiff, flac, mp3, ogg) oder Textdatei mit Zahlenwerten (csv, txt, dat).");
+    natLoadButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a1e24));
+    natLoadButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Load natural data (audio, CSV or TXT)", juce::File(),
+                                                       "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.csv;*.txt;*.dat;*.tsv");
+        juce::Component::SafePointer<CombMutateEditor> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr) return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            const auto err = safe->proc.loadNatureFile (f);
+            safe->natFileLabel.setText (err.isEmpty() ? f.getFileName() : err, juce::dontSendNotification);
+            if (err.isEmpty()) safe->setParam ("natsrc", (float) nd::numSources);   // auf "Own Recording" umschalten
+        });
+    };
+    addAndMakeVisible (natLoadButton);
+
+    natFileLabel.setFont (juce::FontOptions (11.5f));
+    natFileLabel.setColour (juce::Label::textColourId, secCol[8]);
+    natInfoLabel.setFont (juce::FontOptions (11.0f));
+    natInfoLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
+    natInfoLabel.setMinimumHorizontalScale (1.0f);
+    addAndMakeVisible (natFileLabel);
+    addAndMakeVisible (natInfoLabel);
+    makeSeg (natPitchModeSeg, "natpitchmode", { "Varispeed", "Shifter" }, 8,
+             "Pitch-Art fuer beide Naturdaten-Pitchregler. Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band, exakte Tonhoehe). Shifter: Tonhoehe aendert sich, das Tempo bleibt; sehr reine Toene koennen um einige Hz abweichen.");
+
+    setSize (1120, 812);
     startTimerHz (30);
 }
 
@@ -278,6 +334,24 @@ void CombMutateEditor::resized()
         }
     }
 
+    // Naturdaten: Quelle, Ziel, Laden und fuenf Regler (Ziel: Amount, Drive Pitch; Ausgang: Mix, Mix Pitch, Mix Shift)
+    {
+        const juce::Rectangle<int> f (24, 666, 1092, 136);
+        frames.push_back ({ f, "NATURE  -  Naturdaten als Anregung, Modulation oder Beimischung", 8 });
+        natCaptionSrc = { f.getX() + 12, f.getY() + 22 };
+        natCaptionDst = { f.getX() + 356, f.getY() + 22 };
+        natSrcBox.setBounds (f.getX() + 12, f.getY() + 38, 232, 26);
+        natLoadButton.setBounds (f.getX() + 252, f.getY() + 38, 84, 26);
+        natDestBox.setBounds (f.getX() + 356, f.getY() + 38, 170, 26);
+        natFileLabel.setBounds (f.getX() + 12, f.getY() + 72, 336, 18);
+        natPitchModeSeg->setBounds (f.getX() + 356, f.getY() + 70, 170, 22);
+        natInfoLabel.setBounds (f.getX() + 12, f.getY() + 96, 514, 32);
+        // Reihenfolge: Ziel (Amount, Drive Pitch, Sens), Ausgang (Nat Mix, Mix Pitch, Mix Shift)
+        const size_t order[6] = { 17, 18, 22, 19, 20, 21 };
+        for (size_t i = 0; i < 6; ++i)
+            placeKnob (knobs[order[i]], { f.getX() + 540 + (int) i * 92, f.getY() + 20, 92, 112 });
+    }
+
     // Links unter der Matrix: Morph-Schalter, darunter Pitch-Modus und Clock
     toggles[0].button.setBounds (64, 508, 170, 26);
     toggles[1].button.setBounds (245, 508, 170, 26);
@@ -296,6 +370,15 @@ void CombMutateEditor::timerCallback()
 {
     updateLabels();
     repaint (juce::Rectangle<int> (matrixBounds).expanded (60, 70));
+
+    // Anzeige fuer erkannte Ereignisse der Naturdaten: leuchtet beim Ereignis auf und klingt aus
+    const int ec = proc.getNatureEventCount();
+    const float before = eventGlow;
+    if (ec != lastEventCount) { lastEventCount = ec; eventGlow = 1.0f; }
+    else eventGlow *= 0.82f;
+    if (eventGlow < 0.02f) eventGlow = 0.0f;
+    if (eventGlow != before)
+        repaint (natCaptionDst.x + 84, natCaptionDst.y - 2, 70, 18);
 }
 
 // Bei eingefrorener Schleife mit sichtbarer Edit-Seite steuern fuenf Regler die Schleife;
@@ -309,6 +392,29 @@ void CombMutateEditor::updateLabels()
     const int quant  = (int) get ("quant");
     const int ci = juce::jlimit (0, 8, (int) std::lround (get ("comb")));
     const int mi = juce::jlimit (0, 8, (int) std::lround (get ("mutation")));
+
+    // Naturdaten: Beschreibung der Quelle und Dateiname der eigenen Aufnahme
+    {
+        const int src = juce::jlimit (0, nd::numSources, (int) get ("natsrc"));
+        const bool ready = src >= nd::numSources || proc.isNatureSourceReady (src);
+        const juce::String file = proc.getNatureFileName();
+        if (src != lastNatSrc || ready != lastNatReady || file != lastNatFile)
+        {
+            lastNatSrc = src;
+            lastNatReady = ready;
+            lastNatFile = file;
+            if (src < nd::numSources)
+            {
+                natInfoLabel.setText (ready ? juce::String (nd::sourceInfo (src)) : juce::String ("Wird berechnet ..."), juce::dontSendNotification);
+                natFileLabel.setText ("Feste Quelle, hoerbar gemacht (Pitch 0 = Grundlage)", juce::dontSendNotification);
+            }
+            else
+            {
+                natInfoLabel.setText ("Eigene Aufnahme: Audio oder Zahlenwerte (csv/txt). Wird als Loop abgespielt.", juce::dontSendNotification);
+                natFileLabel.setText (file.isEmpty() ? juce::String ("Noch keine Datei geladen - 'Load...' druecken") : file, juce::dontSendNotification);
+            }
+        }
+    }
 
     if (edit == lastEdit && clock == lastClock && host == lastHost && quant == lastQuant && ci == lastCombIdx && mi == lastMutIdx)
         return;
@@ -431,6 +537,20 @@ void CombMutateEditor::paint (juce::Graphics& g)
         g.setColour (secCol[f.sec]);
         g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
         g.drawText (f.title, f.r.getX() + 10, f.r.getY() + 3, f.r.getWidth() - 20, 14, juce::Justification::centredLeft);
+    }
+
+    g.setColour (secCol[8]);
+    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    g.drawText ("SOURCE", natCaptionSrc.x, natCaptionSrc.y, 120, 14, juce::Justification::centredLeft);
+    g.drawText ("TARGET", natCaptionDst.x, natCaptionDst.y, 120, 14, juce::Justification::centredLeft);
+    g.setColour (juce::Colours::grey);
+    g.drawText ("EVENT", natCaptionDst.x + 92, natCaptionDst.y, 40, 14, juce::Justification::centredLeft);
+    g.setColour (juce::Colour (0xff2a3038));
+    g.fillEllipse ((float) (natCaptionDst.x + 140), (float) (natCaptionDst.y + 2), 10.0f, 10.0f);
+    if (eventGlow > 0.0f)
+    {
+        g.setColour (secCol[8].withAlpha (eventGlow));
+        g.fillEllipse ((float) (natCaptionDst.x + 140), (float) (natCaptionDst.y + 2), 10.0f, 10.0f);
     }
 
     // Grosse Beschriftung wie auf dem Panel

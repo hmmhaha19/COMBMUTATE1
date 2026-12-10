@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 
 namespace
 {
@@ -81,6 +82,33 @@ CombMutateProcessor::CombMutateProcessor()
     pHostSync   = apvts.getRawParameterValue ("hostsync");
     for (size_t k = 0; k < pModAmt.size(); ++k)
         pModAmt[k] = apvts.getRawParameterValue (modIds[k]);
+
+    pNatSrc      = apvts.getRawParameterValue ("natsrc");
+    pNatDest     = apvts.getRawParameterValue ("natdest");
+    pNatAmt      = apvts.getRawParameterValue ("natamt");
+    pNatPitch    = apvts.getRawParameterValue ("natpitch");
+    pNatMix      = apvts.getRawParameterValue ("natmix");
+    pNatMixPitch = apvts.getRawParameterValue ("natmixpitch");
+    pNatShift    = apvts.getRawParameterValue ("natmixshift");
+    pNatPitchMode = apvts.getRawParameterValue ("natpitchmode");
+    pNatSens     = apvts.getRawParameterValue ("natsens");
+
+    // Die zehn festen Naturdaten werden im Hintergrund berechnet (zusammen etwa eine halbe Sekunde)
+    for (auto& r : natReady) r.store (false);
+    natThread = std::thread ([this]
+    {
+        for (int i = 0; i < nd::numSources; ++i)
+        {
+            nd::generate (i, natClips[(size_t) i]);
+            natReady[(size_t) i].store (true);
+        }
+    });
+}
+
+CombMutateProcessor::~CombMutateProcessor()
+{
+    if (natThread.joinable())
+        natThread.join();
 }
 
 juce::AudioProcessorEditor* CombMutateProcessor::createEditor()
@@ -163,6 +191,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "modmode", 1 }, "Mod Mode",
                                                               juce::StringArray { "Regular", "Slewed", "Ping", "Gate", "Sidechain" }, 0));
 
+    // Naturdaten: Quelle, Ziel, Tiefe, Tonhoehe fuer das Ziel; Mischung in den Ausgang mit eigener Tonhoehe und Frequenzschieber
+    {
+        juce::StringArray src;
+        for (int i = 0; i < nd::numSources; ++i) src.add (nd::sourceName (i));
+        src.add ("Own Recording");
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natsrc", 1 }, "Nature Source", src, 0));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natdest", 1 }, "Nature Target",
+                                                                  juce::StringArray { "Off", "Excite", "Tune", "Pitch", "Feed", "Mutation", "Comb", "Matter", "Trigger" }, 0));
+        auto semis = [] (float v, int) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (v, 1) + " st"; };
+        add ("natamt", "Nature Amount", 0.0f, 1.0f, 0.5f);
+        add ("natpitch", "Nature Pitch", -24.0f, 24.0f, 0.0f, A().withStringFromValueFunction (semis));
+        add ("natmix", "Nature Mix", 0.0f, 1.0f, 0.0f);
+        add ("natmixpitch", "Nature Mix Pitch", -36.0f, 36.0f, 0.0f, A().withStringFromValueFunction (semis));
+        add ("natmixshift", "Nature Mix Shift", -400.0f, 400.0f, 0.0f,
+             A().withStringFromValueFunction ([] (float v, int) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (juce::roundToInt (v)) + " Hz"; }));
+        // Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band). Shifter: Tonhoehe aendert sich, das Tempo bleibt.
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natpitchmode", 1 }, "Nature Pitch Mode",
+                                                                  juce::StringArray { "Varispeed", "Shifter" }, 1));
+        add ("natsens", "Nature Event Sensitivity", 0.0f, 1.0f, 0.5f);   // nur fuer das Ziel Trigger
+    }
+
     return layout;
 }
 
@@ -214,6 +263,24 @@ float CombMutateProcessor::targetFor (int i) const
         }
     }
 
+    // Naturdaten als Modulation (Ziele Tune, Pitch, Feed, Mutation, Comb, Matter); Excite wirkt im Audiopfad
+    if (natAmtNow > 0.0f && natDestNow >= 2)
+    {
+        const float cv = natCV * natAmtNow;
+        switch (i)
+        {
+            case smPitch:  if (natDestNow == 2 && ! clockedNow) v += (natTuneOct - v) * natAmtNow;   // Kamm folgt der Tonhoehe der Daten
+                           else if (natDestNow == 3) v += cv * 2.0f; break;
+            case smFeed:   if (natDestNow == 4) v += cv * 0.6f; break;
+            case smRend:   if (natDestNow == 5) v += cv * 0.5f; break;
+            case smBind:   if (natDestNow == 5) v -= cv * 0.5f; break;
+            case smEbb:    if (natDestNow == 6) v += cv * 0.5f; break;
+            case smFlow:   if (natDestNow == 6) v -= cv * 0.5f; break;
+            case smMatter: if (natDestNow == 7) v += cv * 0.8f; break;
+            default: break;
+        }
+    }
+
     // Leech (elf Ziele) und Mod-Bus (13 Ziele, Huellkurve mal Abschwaecher mit Vorzeichen); Mix und Pegel bleiben unberuehrt
     const bool bipolar = (i == smFeed || i == smMatter || i == smMelt || i == smEtch);
     const int d = leechDest (i), md = modDest (i);
@@ -246,6 +313,31 @@ void CombMutateProcessor::prepareToPlay (double sr, int)
     editLatched = false;
     modEnv.reset();
     modEnvValue = 0.0f;
+
+    natPlayA = {};
+    natPlayB = {};
+    natTracker.prepare (sr);
+    natShiftL.reset();
+    natShiftR.reset();
+    for (auto* ps : { &natPsAL, &natPsAR, &natPsBL, &natPsBR })
+        ps->prepare (sr);
+    natDet.prepare (sr);
+    natBurstEnv = 0.0f;
+    natBurstCoef = std::exp (-1.0f / (0.0015f * (float) sr));
+    natEnv = natMean = natCV = 0.0f;
+    natPeak = 0.001f;
+    natTuneOct = 7.0f;
+    natAtk = 1.0f - std::exp (-1.0f / (0.003f * (float) sr));
+    natRel = 1.0f - std::exp (-1.0f / (0.06f * (float) sr));
+    natMeanC = 1.0f - std::exp (-1.0f / (1.5f * (float) sr));
+    natPeakDecay = std::exp (-1.0f / (8.0f * (float) sr));
+    for (auto* s : { &natSmAmt, &natSmPitchA, &natSmMix, &natSmPitchB, &natSmShift })
+        s->reset (sr, 0.03);
+    natSmAmt.setCurrentAndTargetValue (pNatAmt->load());
+    natSmPitchA.setCurrentAndTargetValue (pNatPitch->load());
+    natSmMix.setCurrentAndTargetValue (pNatMix->load());
+    natSmPitchB.setCurrentAndTargetValue (pNatMixPitch->load());
+    natSmShift.setCurrentAndTargetValue (pNatShift->load());
     {
         static const float spans[numSm] = { 8.0f, 8.0f, 10.0f, 2.0f, 1.0f, 2.0f, 1.0f, 1.0f, 1.0f, 1.0f,
                                             2.0f, 1.0f, 2.0f, 1.0f, 1.0f, 36.0f, 36.0f, 1.0f };
@@ -300,6 +392,45 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         if (moved[3]) fzMosaic = (knobNow[3] - 0.5f) * 2.0f;
         if (moved[4]) fzRot    = (knobNow[4] - 0.5f) * 2.0f;
     }
+
+    // --- Naturdaten: Quelle waehlen (feste Clips oder eigene Aufnahme), Ziel und Tiefe fuer diesen Block festlegen
+    const int natSrc = juce::jlimit (0, nd::numSources, (int) pNatSrc->load());
+    const float* natData = nullptr;
+    int natN = 0, natSlot = -1;
+    double natRate = nd::clipRate;
+    if (natSrc < nd::numSources)
+    {
+        if (natReady[(size_t) natSrc].load())
+        {
+            natData = natClips[(size_t) natSrc].data();
+            natN = (int) natClips[(size_t) natSrc].size();
+        }
+    }
+    else if (const int s = userActive.load(); s >= 0)
+    {
+        natSlot = s;
+        userAudioSlot.store (s);                  // meldet dem Message-Thread, dass dieser Platz gerade gelesen wird
+        if (userClips[(size_t) s].data.size() > 8)
+        {
+            natData = userClips[(size_t) s].data.data();
+            natN = (int) userClips[(size_t) s].data.size();
+            natRate = userClips[(size_t) s].rate;
+        }
+    }
+    const bool natOn = natData != nullptr && natN > 8;
+    natDestNow = juce::jlimit (0, 8, (int) pNatDest->load());
+    const float natSensNow = pNatSens->load();
+    const bool natDrive = natOn && natDestNow != 0 && pNatAmt->load() > 0.0001f;
+    const bool natMixOn = natOn && pNatMix->load() > 0.0001f;
+    natAmtNow = natDrive ? pNatAmt->load() : 0.0f;
+    if (! natDrive) natCV = 0.0f;
+    natSmAmt.setTargetValue (pNatAmt->load());
+    natSmPitchA.setTargetValue (pNatPitch->load());
+    natSmMix.setTargetValue (pNatMix->load());
+    natSmPitchB.setTargetValue (pNatMixPitch->load());
+    natSmShift.setTargetValue (pNatShift->load());
+    const double natIncBase = natRate / sampleRate;
+    const bool natShift = pNatPitchMode->load() >= 0.5f;       // true: Tonhoehenschieber statt Varispeed
 
     // --- Leech: Eingangspegel und Reglerbewegung bestimmen die organische Seite
     {
@@ -368,10 +499,77 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         const auto frame = cm::makeFrame (sampleRate, p);
 
-        const float inL = left[n] * inGain;
-        const float inR = right != nullptr ? right[n] * inGain : inL;
+        float inL = left[n] * inGain;
+        float inR = right != nullptr ? right[n] * inGain : inL;
+
+        const float amtS = natSmAmt.getNextValue(), pitchA = natSmPitchA.getNextValue();
+        const float mixS = natSmMix.getNextValue(), pitchB = natSmPitchB.getNextValue(), shiftS = natSmShift.getNextValue();
+
+        if (natDrive)   // Spieler A: Anregung oder Modulationsquelle
+        {
+            natPlayA.advance (natShift ? natIncBase : natIncBase * std::exp2 ((double) pitchA / 12.0), natN);
+            float aL = natPlayA.left (natData, natN), aR = natPlayA.right (natData, natN);
+            if (natShift)
+            {
+                const double ratioA = std::exp2 ((double) pitchA / 12.0);
+                aL = natPsAL.process (aL, ratioA);
+                aR = natPsAR.process (aR, ratioA);
+            }
+            const float mono = 0.5f * (aL + aR);
+
+            const float ab = std::abs (mono);
+            natEnv += (ab > natEnv ? natAtk : natRel) * (ab - natEnv);
+            natMean += natMeanC * (natEnv - natMean);
+            natPeak = std::max (natEnv, natPeak * natPeakDecay);
+            natCV = juce::jlimit (-1.0f, 1.0f, (natEnv - natMean) / (0.5f * natPeak + 1.0e-4f));
+            if (natDestNow == 2) natTracker.process (mono);
+
+            // Ereignisse erkennen (Blitz, Beben, Anschlag): bei Ziel Trigger loest jedes Ereignis einen kurzen Rauschimpuls im Kamm aus,
+            // die Staerke des Ereignisses bestimmt die Lautstaerke des Impulses
+            if (const float ev = natDet.process (mono, natSensNow); ev > 0.0f)
+            {
+                natEventCount.fetch_add (1);
+                if (natDestNow == 8) natBurstEnv = ev;
+            }
+            if (natDestNow == 8 && natBurstEnv > 1.0e-3f)
+            {
+                const float g = amtS * 0.8f * natBurstEnv;
+                inL += (float) (natNoise.uni() * 2.0 - 1.0) * g;
+                inR += (float) (natNoise.uni() * 2.0 - 1.0) * g;
+                natBurstEnv *= natBurstCoef;
+            }
+
+            if (natDestNow == 1)   // Excite: Daten speisen den Kamm
+            {
+                const float g = amtS * amtS * 3.0f;
+                inL += aL * g;
+                inR += (right != nullptr ? aR : aL) * g;
+            }
+        }
+
         float outL, outR;
         engine.process (inL, inR, frame, outL, outR);
+
+        if (natMixOn)   // Spieler B: Daten in den Ausgang mischen, mit eigener Tonhoehe und optionalem Frequenzschieber
+        {
+            natPlayB.advance (natShift ? natIncBase : natIncBase * std::exp2 ((double) pitchB / 12.0), natN);
+            float bL = natPlayB.left (natData, natN), bR = natPlayB.right (natData, natN);
+            if (natShift)
+            {
+                const double ratioB = std::exp2 ((double) pitchB / 12.0);
+                bL = natPsBL.process (bL, ratioB);
+                bR = natPsBR.process (bR, ratioB);
+            }
+            if (std::abs (shiftS) > 0.5f)
+            {
+                bL = natShiftL.process (bL, (double) shiftS, sampleRate);
+                bR = natShiftR.process (bR, (double) shiftS, sampleRate);
+            }
+            // Mischung: 0 = nur Ausgangssignal, 1 = nur Naturdaten (gleichbleibende Gesamtlautstaerke)
+            const float th = mixS * 1.5707963f, sg = std::cos (th), ng = std::sin (th) * 1.5f;
+            outL = outL * sg + bL * ng;
+            outR = outR * sg + (right != nullptr ? bR : bL) * ng;
+        }
 
         left[n] = outL * outGain;
         if (right != nullptr) right[n] = outR * outGain;
@@ -380,6 +578,9 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         modEnvValue = modEnv.process (std::max (std::abs (left[n]), right != nullptr ? std::abs (right[n]) : 0.0f),
                                       (int) pModMode->load(), sampleRate);
     }
+
+    if (natDrive && natDestNow == 2) natTuneOct = natTracker.octave();
+    if (natSlot >= 0) userAudioSlot.store (-1);
 }
 
 void CombMutateProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -392,7 +593,88 @@ void CombMutateProcessor::setStateInformation (const void* data, int sizeInBytes
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+
+            // Eigene Aufnahme: nur der Dateipfad liegt im Projekt, die Datei wird neu geladen
+            const juce::File f (apvts.state.getProperty ("natfile").toString());
+            if (f.existsAsFile() && f.getFileName() != natFileName)
+                loadNatureFile (f);
+        }
+}
+
+juce::String CombMutateProcessor::loadNatureFile (const juce::File& file)
+{
+    std::vector<float> data;
+    double rate = nd::clipRate;
+    const juce::String ext = file.getFileExtension().toLowerCase();
+
+    if (ext == ".csv" || ext == ".txt" || ext == ".dat" || ext == ".tsv")
+    {
+        // Zahlenwerte lesen: Zeilen mit Text (Kopfzeilen) werden uebersprungen, eine Zeitspalte (steigend) wird ignoriert
+        const auto lines = juce::StringArray::fromLines (file.loadFileAsString());
+        std::vector<std::vector<double>> rows;
+        size_t cols = 0;
+        for (const auto& line : lines)
+        {
+            std::vector<double> vals;
+            const auto tokens = juce::StringArray::fromTokens (line, ", \t;", "");
+            for (const auto& t : tokens)
+            {
+                const auto s = t.trim();
+                if (s.isEmpty()) continue;
+                if (s.containsOnly ("+-0123456789.eE")) vals.push_back (s.getDoubleValue());
+                else { vals.clear(); break; }
+            }
+            if (vals.empty()) continue;
+            if (cols == 0) cols = vals.size();
+            if (vals.size() == cols) rows.push_back (std::move (vals));
+        }
+        if (rows.size() < 2048) return "Zu wenige Zahlenwerte (mindestens 2048 Zeilen)";
+
+        size_t col = cols - 1;
+        for (size_t c = 0; c < cols; ++c)
+        {
+            size_t up = 0;
+            for (size_t r = 1; r < rows.size(); ++r) if (rows[r][c] > rows[r - 1][c]) ++up;
+            if (up < (rows.size() - 1) * 95 / 100) { col = c; break; }     // erste Spalte, die nicht nur steigt
+        }
+        const size_t n = std::min<size_t> (rows.size(), 2097152);
+        data.resize (n);
+        for (size_t r = 0; r < n; ++r) data[r] = (float) rows[r][col];
+    }
+    else
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+        if (reader == nullptr) return "Datei konnte nicht gelesen werden";
+
+        const int len = (int) juce::jmin ((juce::int64) reader->lengthInSamples, (juce::int64) (reader->sampleRate * 90.0));
+        if (len < 2048) return "Aufnahme zu kurz";
+        const int chans = (int) juce::jmax (1u, reader->numChannels);
+        juce::AudioBuffer<float> buf (chans, len);
+        reader->read (&buf, 0, len, 0, true, true);
+        data.assign ((size_t) len, 0.0f);
+        for (int c = 0; c < chans; ++c)
+            for (int i = 0; i < len; ++i)
+                data[(size_t) i] += buf.getSample (c, i) / (float) chans;
+        rate = reader->sampleRate;
+    }
+
+    auto loop = nd::makeLoop (data);
+
+    // In den freien Platz schreiben, erst danach umschalten; vorher warten, bis der Audio-Thread ihn nicht mehr liest
+    const int target = userActive.load() == 0 ? 1 : 0;
+    for (int tries = 0; userAudioSlot.load() == target && tries < 200; ++tries)
+        juce::Thread::sleep (1);
+    userClips[(size_t) target].data = std::move (loop);
+    userClips[(size_t) target].rate = rate;
+    userActive.store (target);
+
+    natFileName = file.getFileName();
+    apvts.state.setProperty ("natfile", file.getFullPathName(), nullptr);
+    return {};
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

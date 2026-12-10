@@ -163,10 +163,24 @@ private:
     juce::Rectangle<int> combTitleArea, distTitleArea;   // grosse Beschriftung COMB / DIST zwischen Ebb und Flow bzw. Rend und Bind
     bool dragging = false;
 
-    std::array<Knob, 17> knobs;        // Pitch ... Bank Clip (Reihenfolge siehe PluginEditor.cpp)
+    std::array<Knob, 23> knobs;        // Pitch ... Bank Clip, danach die fuenf Naturdaten-Regler (Reihenfolge siehe PluginEditor.cpp)
     std::array<Knob, 13> modKnobs;     // Mod-Bus: Abschwaecher mit Vorzeichen je Ziel
     std::array<Toggle, 6> toggles;     // Comb Morph, Mutation Morph, Freeze, Freeze Edit, Aeolian, Host Sync
     std::vector<SectionFrame> frames;
+
+    // Naturdaten: Quelle, Ziel, eigene Aufnahme laden
+    juce::ComboBox natSrcBox, natDestBox;
+    std::unique_ptr<Apvts::ComboBoxAttachment> natSrcAtt, natDestAtt;
+    juce::TextButton natLoadButton { "Load..." };
+    juce::Label natFileLabel, natInfoLabel;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Point<int> natCaptionSrc, natCaptionDst;
+    std::unique_ptr<Segmented> natPitchModeSeg;
+    int lastNatSrc = -1;
+    int lastEventCount = 0;
+    float eventGlow = 0.0f;
+    bool lastNatReady = false;
+    juce::String lastNatFile;
 
     juce::Slider bpmSlider;
     juce::Label bpmLabel;

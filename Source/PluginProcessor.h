@@ -2,13 +2,18 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
 #include "CombMutateDSP.h"
+#include "NatureData.h"
 
 class CombMutateProcessor : public juce::AudioProcessor
 {
 public:
     CombMutateProcessor();
-    ~CombMutateProcessor() override = default;
+    ~CombMutateProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -37,6 +42,13 @@ public:
     // Gemeinsame Hilfen fuer den Pitch-Regler (Verarbeitung und Anzeige im Editor)
     static float quantisePitch (float v, int quantMode, bool clocked);   // quantMode: 0 Free, 1 Semitone/Divisions, 2 Octave
     static float clockBeats (float pitch);                              // Taktperiode in Vierteln (Clock-Modus)
+
+    // Naturdaten: eigene Aufnahme laden (Audio oder CSV/TXT mit Zahlenwerten). Nur vom Message-Thread aufrufen.
+    // Rueckgabe: leer bei Erfolg, sonst eine kurze Fehlermeldung.
+    juce::String loadNatureFile (const juce::File& file);
+    juce::String getNatureFileName() const { return natFileName; }
+    int getNatureEventCount() const { return natEventCount.load(); }       // zaehlt erkannte Ereignisse (fuer die Anzeige)
+    bool isNatureSourceReady (int index) const { return index >= 0 && index < nd::numSources && natReady[(size_t) index].load(); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -86,6 +98,39 @@ private:
     std::atomic<float>* pBpm = nullptr;
     std::atomic<float>* pHostSync = nullptr;
     std::array<std::atomic<float>*, 13> pModAmt {};
+
+    // --- Naturdaten (zehn feste Quellen, eigene Aufnahme in zwei Plaetzen mit Umschaltung)
+    struct UserClip { std::vector<float> data; double rate = nd::clipRate; };
+    std::array<std::vector<float>, nd::numSources> natClips;
+    std::array<std::atomic<bool>, nd::numSources> natReady;
+    std::thread natThread;
+    std::array<UserClip, 2> userClips;
+    std::atomic<int> userActive { -1 }, userAudioSlot { -1 };
+    juce::String natFileName;
+
+    std::atomic<float>* pNatSrc = nullptr;
+    std::atomic<float>* pNatDest = nullptr;
+    std::atomic<float>* pNatAmt = nullptr;
+    std::atomic<float>* pNatPitch = nullptr;
+    std::atomic<float>* pNatMix = nullptr;
+    std::atomic<float>* pNatMixPitch = nullptr;
+    std::atomic<float>* pNatShift = nullptr;
+    std::atomic<float>* pNatPitchMode = nullptr;
+    std::atomic<float>* pNatSens = nullptr;
+
+    nd::Player natPlayA, natPlayB;               // A: Ziel (Anregung/Modulation), B: Mischung in den Ausgang
+    nd::PitchTracker natTracker;
+    nd::FreqShifter natShiftL, natShiftR;
+    nd::EventDetector natDet;                                // Ereignis-Trigger
+    nd::Rng natNoise { 2024 };
+    float natBurstEnv = 0.0f, natBurstCoef = 0.99f;
+    std::atomic<int> natEventCount { 0 };
+    nd::PitchShifter natPsAL, natPsAR, natPsBL, natPsBR;    // Tonhoehenschieber nur fuer die Naturdaten (Tempo bleibt)
+    juce::SmoothedValue<float> natSmAmt, natSmPitchA, natSmMix, natSmPitchB, natSmShift;
+    float natEnv = 0.0f, natMean = 0.0f, natPeak = 0.001f, natCV = 0.0f, natTuneOct = 7.0f;
+    float natAtk = 0.01f, natRel = 0.001f, natMeanC = 0.0001f, natPeakDecay = 0.9999f;
+    int natDestNow = 0;
+    float natAmtNow = 0.0f;                      // wirksame Tiefe (0, wenn das Ziel aus ist oder keine Daten da sind)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CombMutateProcessor)
 };
