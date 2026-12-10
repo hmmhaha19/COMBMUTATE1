@@ -92,6 +92,11 @@ CombMutateProcessor::CombMutateProcessor()
     pNatShift    = apvts.getRawParameterValue ("natmixshift");
     pNatPitchMode = apvts.getRawParameterValue ("natpitchmode");
     pNatSens     = apvts.getRawParameterValue ("natsens");
+    pModRange    = apvts.getRawParameterValue ("modrange");
+    pNatRange    = apvts.getRawParameterValue ("natrange");
+    pNatSpeed    = apvts.getRawParameterValue ("natspeed");
+    pCombFade    = apvts.getRawParameterValue ("combfade");
+    pMutFade     = apvts.getRawParameterValue ("mutfade");
 
     // Die zehn festen Naturdaten werden im Hintergrund berechnet (zusammen etwa eine halbe Sekunde)
     for (auto& r : natReady) r.store (false);
@@ -171,6 +176,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
         static const char* modNames[13] = { "Mod > Feed", "Mod > Matter", "Mod > Ebb", "Mod > Flow", "Mod > Rend", "Mod > Bind", "Mod > Melt",
                                             "Mod > Seep", "Mod > Etch", "Mod > Q", "Mod > Leech", "Mod > Orbit", "Mod > Pitch" };
         for (int k = 0; k < 13; ++k) add (modIds[k], modNames[k], -1.0f, 1.0f, 0.0f);
+        add ("modrange", "Mod Range", 0.0f, 1.0f, 0.4f);   // Gesamtstaerke aller Mod-Bus-Ziele
     }
 
     const juce::StringArray routes { "PRE", "MID", "POST" };
@@ -183,6 +189,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
                                                               juce::StringArray { "Free", "Semitone / Divisions", "Octave" }, 0));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "combmorph", 1 }, "Comb Morph", true));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "mutmorph", 1 }, "Mutation Morph", true));
+    {
+        auto pct = [] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; };
+        add ("combfade", "Comb Fade", 0.0f, 1.0f, 1.0f, A().withStringFromValueFunction (pct));
+        add ("mutfade", "Mutation Fade", 0.0f, 1.0f, 1.0f, A().withStringFromValueFunction (pct));
+    }
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "freeze", 1 }, "Freeze", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "freezeedit", 1 }, "Freeze Edit", true));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "aeolian", 1 }, "Aeolian", true));
@@ -203,13 +214,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
         add ("natamt", "Nature Amount", 0.0f, 1.0f, 0.5f);
         add ("natpitch", "Nature Pitch", -24.0f, 24.0f, 0.0f, A().withStringFromValueFunction (semis));
         add ("natmix", "Nature Mix", 0.0f, 1.0f, 0.0f);
-        add ("natmixpitch", "Nature Mix Pitch", -36.0f, 36.0f, 0.0f, A().withStringFromValueFunction (semis));
-        add ("natmixshift", "Nature Mix Shift", -400.0f, 400.0f, 0.0f,
+        add ("natmixpitch", "Nature Pitch", -36.0f, 36.0f, 0.0f, A().withStringFromValueFunction (semis));
+        add ("natmixshift", "Nature Shift", -400.0f, 400.0f, 0.0f,
              A().withStringFromValueFunction ([] (float v, int) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (juce::roundToInt (v)) + " Hz"; }));
         // Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band). Shifter: Tonhoehe aendert sich, das Tempo bleibt.
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natpitchmode", 1 }, "Nature Pitch Mode",
                                                                   juce::StringArray { "Varispeed", "Shifter" }, 1));
         add ("natsens", "Nature Event Sensitivity", 0.0f, 1.0f, 0.5f);   // nur fuer das Ziel Trigger
+        add ("natrange", "Nature Range", 0.0f, 1.0f, 0.5f);               // Hub der Modulationsziele
+        {
+            // Abspielgeschwindigkeit der Naturdaten: bis viermal langsamer und bis doppelt so schnell, Mitte = 1x
+            auto r = juce::NormalisableRange<float> (0.25f, 2.0f, 0.001f);
+            r.setSkewForCentre (1.0f);
+            layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "natspeed", 1 }, "Nature Speed", r, 1.0f,
+                                                                     A().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 2) + "x"; })));
+        }
     }
 
     return layout;
@@ -266,7 +285,8 @@ float CombMutateProcessor::targetFor (int i) const
     // Naturdaten als Modulation (Ziele Tune, Pitch, Feed, Mutation, Comb, Matter); Excite wirkt im Audiopfad
     if (natAmtNow > 0.0f && natDestNow >= 2)
     {
-        const float cv = natCV * natAmtNow;
+        const float rm = pNatRange->load();
+        const float cv = natCV * natAmtNow * (rm * rm * 2.0f);   // Range: 0,71 entspricht dem frueheren festen Hub
         switch (i)
         {
             case smPitch:  if (natDestNow == 2 && ! clockedNow) v += (natTuneOct - v) * natAmtNow;   // Kamm folgt der Tonhoehe der Daten
@@ -285,7 +305,7 @@ float CombMutateProcessor::targetFor (int i) const
     const bool bipolar = (i == smFeed || i == smMatter || i == smMelt || i == smEtch);
     const int d = leechDest (i), md = modDest (i);
     if (d >= 0)  v += leechMod[(size_t) d] * 0.35f * (bipolar ? 2.0f : 1.0f);
-    if (md >= 0) v += modEnvValue * pModAmt[(size_t) md]->load() * (i == smPitch ? 5.0f : 1.0f);
+    if (md >= 0) v += modEnvValue * modDepth (pModAmt[(size_t) md]->load()) * (i == smPitch ? 5.0f : 1.0f);
     if (d >= 0 || md >= 0)
     {
         if (i == smOrbit)       v -= std::floor (v);                      // Orbit dreht endlos
@@ -295,8 +315,8 @@ float CombMutateProcessor::targetFor (int i) const
 
     switch (i)
     {
-        case smComb: return pCombMorph->load() < 0.5f ? std::round (v) : v;
-        case smMut:  return pMutMorph->load()  < 0.5f ? std::round (v) : v;
+        case smComb: return pCombMorph->load() < 0.5f ? std::round (v) : morphDepthPos (v, pCombFade->load());
+        case smMut:  return pMutMorph->load()  < 0.5f ? std::round (v) : morphDepthPos (v, pMutFade->load());
         case smPitch: return quantisePitch (v, (int) pQuant->load(), clockedNow);
         case smIn:
         case smOut:  return juce::Decibels::decibelsToGain (v);
@@ -319,6 +339,8 @@ void CombMutateProcessor::prepareToPlay (double sr, int)
     natTracker.prepare (sr);
     natShiftL.reset();
     natShiftR.reset();
+    natShiftAL.reset();
+    natShiftAR.reset();
     for (auto* ps : { &natPsAL, &natPsAR, &natPsBL, &natPsBR })
         ps->prepare (sr);
     natDet.prepare (sr);
@@ -331,13 +353,14 @@ void CombMutateProcessor::prepareToPlay (double sr, int)
     natRel = 1.0f - std::exp (-1.0f / (0.06f * (float) sr));
     natMeanC = 1.0f - std::exp (-1.0f / (1.5f * (float) sr));
     natPeakDecay = std::exp (-1.0f / (8.0f * (float) sr));
-    for (auto* s : { &natSmAmt, &natSmPitchA, &natSmMix, &natSmPitchB, &natSmShift })
+    for (auto* s : { &natSmAmt, &natSmPitchA, &natSmMix, &natSmPitchB, &natSmShift, &natSmSpeed })
         s->reset (sr, 0.03);
     natSmAmt.setCurrentAndTargetValue (pNatAmt->load());
     natSmPitchA.setCurrentAndTargetValue (pNatPitch->load());
     natSmMix.setCurrentAndTargetValue (pNatMix->load());
     natSmPitchB.setCurrentAndTargetValue (pNatMixPitch->load());
     natSmShift.setCurrentAndTargetValue (pNatShift->load());
+    natSmSpeed.setCurrentAndTargetValue (pNatSpeed->load());
     {
         static const float spans[numSm] = { 8.0f, 8.0f, 10.0f, 2.0f, 1.0f, 2.0f, 1.0f, 1.0f, 1.0f, 1.0f,
                                             2.0f, 1.0f, 2.0f, 1.0f, 1.0f, 36.0f, 36.0f, 1.0f };
@@ -429,6 +452,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     natSmMix.setTargetValue (pNatMix->load());
     natSmPitchB.setTargetValue (pNatMixPitch->load());
     natSmShift.setTargetValue (pNatShift->load());
+    natSmSpeed.setTargetValue (pNatSpeed->load());
     const double natIncBase = natRate / sampleRate;
     const bool natShift = pNatPitchMode->load() >= 0.5f;       // true: Tonhoehenschieber statt Varispeed
 
@@ -454,7 +478,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         while (remaining > 0.0f)
         {
             const float chunk = juce::jmin (remaining, 0.05f);
-            leech.step (chunk, juce::jlimit (-1.0f, 1.0f, pLeech->load() + modEnvValue * pModAmt[10]->load()), env, activity);
+            leech.step (chunk, juce::jlimit (-1.0f, 1.0f, pLeech->load() + modEnvValue * modDepth (pModAmt[10]->load())), env, activity);
             remaining -= chunk;
         }
         for (size_t j = 0; j < leechMod.size(); ++j) leechMod[j] = leech.mod[j];
@@ -504,16 +528,24 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         const float amtS = natSmAmt.getNextValue(), pitchA = natSmPitchA.getNextValue();
         const float mixS = natSmMix.getNextValue(), pitchB = natSmPitchB.getNextValue(), shiftS = natSmShift.getNextValue();
+        const double speedS = (double) natSmSpeed.getNextValue();
 
         if (natDrive)   // Spieler A: Anregung oder Modulationsquelle
         {
-            natPlayA.advance (natShift ? natIncBase : natIncBase * std::exp2 ((double) pitchA / 12.0), natN);
+            // Tonhoehe und Frequenzschieber der Naturdaten gelten fuer alle Wege; der Zielweg hat zusaetzlich "Drive Pitch"
+            const double totalA = (double) juce::jlimit (-60.0f, 60.0f, pitchA + pitchB);
+            natPlayA.advance ((natShift ? natIncBase : natIncBase * std::exp2 (totalA / 12.0)) * speedS, natN);
             float aL = natPlayA.left (natData, natN), aR = natPlayA.right (natData, natN);
             if (natShift)
             {
-                const double ratioA = std::exp2 ((double) pitchA / 12.0);
+                const double ratioA = std::exp2 (totalA / 12.0);
                 aL = natPsAL.process (aL, ratioA);
                 aR = natPsAR.process (aR, ratioA);
+            }
+            if (std::abs (shiftS) > 0.5f)
+            {
+                aL = natShiftAL.process (aL, (double) shiftS, sampleRate);
+                aR = natShiftAR.process (aR, (double) shiftS, sampleRate);
             }
             const float mono = 0.5f * (aL + aR);
 
@@ -552,7 +584,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         if (natMixOn)   // Spieler B: Daten in den Ausgang mischen, mit eigener Tonhoehe und optionalem Frequenzschieber
         {
-            natPlayB.advance (natShift ? natIncBase : natIncBase * std::exp2 ((double) pitchB / 12.0), natN);
+            natPlayB.advance ((natShift ? natIncBase : natIncBase * std::exp2 ((double) pitchB / 12.0)) * speedS, natN);
             float bL = natPlayB.left (natData, natN), bR = natPlayB.right (natData, natN);
             if (natShift)
             {

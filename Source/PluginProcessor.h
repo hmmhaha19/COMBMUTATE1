@@ -117,19 +117,38 @@ private:
     std::atomic<float>* pNatShift = nullptr;
     std::atomic<float>* pNatPitchMode = nullptr;
     std::atomic<float>* pNatSens = nullptr;
+    std::atomic<float>* pModRange = nullptr;
+    std::atomic<float>* pNatRange = nullptr;
+    std::atomic<float>* pNatSpeed = nullptr;
+    std::atomic<float>* pCombFade = nullptr;
+    std::atomic<float>* pMutFade = nullptr;
 
     nd::Player natPlayA, natPlayB;               // A: Ziel (Anregung/Modulation), B: Mischung in den Ausgang
     nd::PitchTracker natTracker;
-    nd::FreqShifter natShiftL, natShiftR;
+    nd::FreqShifter natShiftL, natShiftR;                    // Beimischung
+    nd::FreqShifter natShiftAL, natShiftAR;                  // Zielweg (Anregung, Modulation, Trigger)
     nd::EventDetector natDet;                                // Ereignis-Trigger
     nd::Rng natNoise { 2024 };
     float natBurstEnv = 0.0f, natBurstCoef = 0.99f;
     std::atomic<int> natEventCount { 0 };
     nd::PitchShifter natPsAL, natPsAR, natPsBL, natPsBR;    // Tonhoehenschieber nur fuer die Naturdaten (Tempo bleibt)
-    juce::SmoothedValue<float> natSmAmt, natSmPitchA, natSmMix, natSmPitchB, natSmShift;
+    juce::SmoothedValue<float> natSmAmt, natSmPitchA, natSmMix, natSmPitchB, natSmShift, natSmSpeed;
     float natEnv = 0.0f, natMean = 0.0f, natPeak = 0.001f, natCV = 0.0f, natTuneOct = 7.0f;
     float natAtk = 0.01f, natRel = 0.001f, natMeanC = 0.0001f, natPeakDecay = 0.9999f;
     int natDestNow = 0;
+
+    // Mod-Bus: Abschwaecher mit feiner Aufloesung um die Mitte (quadratische Kennlinie) mal Gesamtstaerke "Mod Range"
+    // Ueberblendtiefe der Matrix: 1 = stufenlos wie bisher, 0 = harte Stufen, dazwischen eine schmale Ueberblendzone um die Mitte
+    static float morphDepthPos (float pos, float depth)
+    {
+        const float i = std::floor (pos), f = pos - i;
+        const float d = juce::jlimit (0.0f, 1.0f, depth);
+        if (d >= 0.999f) return pos;
+        const float g = d < 0.001f ? (f >= 0.5f ? 1.0f : 0.0f) : juce::jlimit (0.0f, 1.0f, (f - (0.5f - 0.5f * d)) / d);
+        return i + g;
+    }
+
+    float modDepth (float a) const { return a * std::abs (a) * pModRange->load(); }
     float natAmtNow = 0.0f;                      // wirksame Tiefe (0, wenn das Ziel aus ist oder keine Daten da sind)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CombMutateProcessor)

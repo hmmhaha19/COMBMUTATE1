@@ -17,7 +17,7 @@ namespace
     struct KnobSpec { const char* id; const char* name; int sec; bool bipolar; const char* tip; };
 
     // Reihenfolge: 0 Pitch ... 5 Flow (Comb), 6-7 Rend/Bind, 8-9 Etch/Q, 10-11 Melt/Seep, 12 Leech, 13-16 Pegel
-    const KnobSpec knobSpecs[23] = {
+    const KnobSpec knobSpecs[25] = {
         { "pitch", "Pitch", 0, false, "Tonhoehe des Kamms ueber 10 Oktaven. Im Clock-Modus waehlt der Regler eine Teilung der Taktperiode." },
         { "feed", "Feed", 0, true, "Rueckkopplung. Links der Mitte invertiert, rechts positiv, in der Mitte still. Ab etwa 9 bzw. 15 Uhr schwingt die Schleife von selbst." },
         { "orbit", "Orbit", 0, false, "Stereo-Crossfeed-Winkel in der Schleife, eine volle Drehung. 0 Grad = normal, 180 Grad = Phasenumkehr." },
@@ -36,11 +36,13 @@ namespace
         { "output", "Out Lvl", 5, false, "Ausgangspegel in dB." },
         { "bankclip", "Bank Clip", 5, false, "Clipper am Ausgang der Etch-Filterbank (nur im Etch Mode Filterbank)." },
         { "natamt", "Amount", 8, false, "Tiefe des Naturdaten-Ziels: bei Excite die Lautstaerke der Daten im Kamm, bei Pitch/Feed/Mutation/Comb/Matter die Modulationstiefe, bei Tune der Anteil der verfolgten Tonhoehe." },
-        { "natpitch", "Drive Pitch", 8, true, "Tonhoehe der Daten fuer das Ziel in Halbtoenen (plus/minus 24 = zwei Oktaven). Im Modus Shifter bleibt das Tempo der Daten, bei Varispeed aendert es sich mit." },
+        { "natpitch", "Drive Pitch", 8, true, "Zusaetzliche Tonhoehe nur fuer den Zielweg (Anregung, Modulation, Trigger, Tune), auf die Einstellung von Pitch drauf, in Halbtoenen (plus/minus 24)." },
         { "natmix", "Nat Mix", 8, false, "Mischung zwischen Ausgangssignal (ganz links) und Naturdaten (ganz rechts), unabhaengig vom Ziel. Die Gesamtlautstaerke bleibt etwa gleich." },
-        { "natmixpitch", "Mix Pitch", 8, true, "Tonhoehe der beigemischten Daten in Halbtoenen (plus/minus 36 = drei Oktaven). Im Modus Shifter bleibt das Tempo der Daten, bei Varispeed aendert es sich mit." },
-        { "natmixshift", "Mix Shift", 8, true, "Frequenzschieber fuer die beigemischten Daten: verschiebt alle Frequenzen um denselben Betrag in Hz, klingt metallisch und unharmonisch." },
-        { "natsens", "Sens", 8, false, "Empfindlichkeit der Ereigniserkennung (nur beim Ziel Trigger): links nur starke Ereignisse, rechts auch kleine." }
+        { "natmixpitch", "Pitch", 8, true, "Tonhoehe der Naturdaten fuer alle Wege: Anregung, Modulation, Trigger, Tune und Beimischung, in Halbtoenen (plus/minus 36 = drei Oktaven). Im Modus Shifter bleibt das Tempo der Daten, bei Varispeed aendert es sich mit." },
+        { "natmixshift", "Shift", 8, true, "Frequenzschieber fuer die Naturdaten auf allen Wegen: verschiebt alle Frequenzen um denselben Betrag in Hz, klingt metallisch und unharmonisch." },
+        { "natsens", "Sens", 8, false, "Empfindlichkeit der Ereigniserkennung (nur beim Ziel Trigger): links nur starke Ereignisse, rechts auch kleine." },
+        { "natrange", "Range", 8, false, "Hub der Modulationsziele (Pitch, Feed, Mutation, Comb, Matter): links kaum Modulation, Mitte etwa die halbe Staerke, rechts doppelter Hub. Wirkt zusammen mit Amount." },
+        { "natspeed", "Speed", 8, true, "Abspielgeschwindigkeit der Naturdaten auf allen Wegen: Mitte = normal, links bis viermal langsamer, rechts bis doppelt so schnell. Im Modus Shifter aendert sich dabei nur das Tempo, nicht die Tonhoehe." }
     };
 
     struct ToggleSpec { const char* id; const char* name; const char* tip; };
@@ -54,10 +56,10 @@ namespace
     };
 
     struct ModSpec { const char* id; const char* name; };
-    const ModSpec modSpecs[13] = {
+    const ModSpec modSpecs[14] = {
         { "m_feed", "Feed" },   { "m_matter", "Matter" }, { "m_ebb", "Ebb" },   { "m_flow", "Flow" },  { "m_rend", "Rend" },
         { "m_bind", "Bind" },   { "m_melt", "Melt" },     { "m_seep", "Seep" }, { "m_etch", "Etch" },  { "m_q", "Q" },
-        { "m_leech", "Leech" }, { "m_orbit", "Orbit" },   { "m_pitch", "Pitch" }
+        { "m_leech", "Leech" }, { "m_orbit", "Orbit" },   { "m_pitch", "Pitch" }, { "modrange", "Range" }
     };
 
     // Was Ebb/Flow beim jeweiligen Kamm und Rend/Bind bei der jeweiligen Mutation bedeuten
@@ -121,9 +123,10 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
         auto& k = modKnobs[i];
 
         styleSlider (k.slider, secCol[7], 46, 13);
-        k.slider.getProperties().set ("bipolar", true);
-        k.slider.setTooltip (juce::String ("Mod-Bus: Huellkurve des Ausgangs wirkt auf ") + modSpecs[i].name
-                             + ". Mitte = aus, links negativ, rechts positiv.");
+        k.slider.getProperties().set ("bipolar", i < 13);
+        k.slider.setTooltip (i == 13 ? juce::String ("Mod Range: Gesamtstaerke aller Mod-Bus-Regler. Klein stellen fuer feine Modulation, ganz rechts voller Hub.")
+                                     : juce::String ("Mod-Bus: Huellkurve des Ausgangs wirkt auf ") + modSpecs[i].name
+                                           + ". Mitte = aus, links negativ, rechts positiv, um die Mitte besonders fein.");
         addAndMakeVisible (k.slider);
 
         k.label.setText (modSpecs[i].name, juce::dontSendNotification);
@@ -187,9 +190,11 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     knobs[17].hint.setText ("Target", juce::dontSendNotification);
     knobs[18].hint.setText ("Target", juce::dontSendNotification);
     knobs[19].hint.setText ("Output", juce::dontSendNotification);
-    knobs[20].hint.setText ("Output", juce::dontSendNotification);
-    knobs[21].hint.setText ("Output", juce::dontSendNotification);
+    knobs[20].hint.setText ("All paths", juce::dontSendNotification);
+    knobs[21].hint.setText ("All paths", juce::dontSendNotification);
     knobs[22].hint.setText ("Trigger", juce::dontSendNotification);
+    knobs[23].hint.setText ("Target", juce::dontSendNotification);
+    knobs[24].hint.setText ("All paths", juce::dontSendNotification);
 
     // Naturdaten: Quelle und Ziel als Auswahlfelder, eigene Aufnahme ueber "Load..."
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter ("natsrc")))
@@ -202,6 +207,25 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     addAndMakeVisible (natDestBox);
     natSrcAtt = std::make_unique<Apvts::ComboBoxAttachment> (proc.apvts, "natsrc", natSrcBox);
     natDestAtt = std::make_unique<Apvts::ComboBoxAttachment> (proc.apvts, "natdest", natDestBox);
+
+    // Ueberblendtiefe der Matrix: 0 % = harte Stufen, 100 % = stufenlos (wirkt nur bei eingeschaltetem Morph)
+    auto setupFade = [this] (juce::Slider& s, std::unique_ptr<Apvts::SliderAttachment>& att, const char* id, const char* name, juce::Colour col)
+    {
+        s.setSliderStyle (juce::Slider::LinearBar);
+        s.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 100, 20);
+        s.setColour (juce::Slider::trackColourId, col.withAlpha (0.55f));
+        s.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff1a1e24));
+        s.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setTooltip ("Ueberblendtiefe: 100 % = stufenlos ueberblenden, 0 % = harte Stufen, dazwischen eine schmale Ueberblendzone um die Mitte zwischen zwei Positionen. Wirkt nur, wenn der Morph-Schalter darueber an ist.");
+        addAndMakeVisible (s);
+        att = std::make_unique<Apvts::SliderAttachment> (proc.apvts, id, s);
+        const juce::String label (name);
+        s.textFromValueFunction = [label] (double v) { return label + "  " + juce::String (juce::roundToInt ((float) v * 100.0f)) + " %"; };
+        s.updateText();
+    };
+    setupFade (combFadeSlider, combFadeAtt, "combfade", "Comb Fade", secCol[0]);
+    setupFade (mutFadeSlider, mutFadeAtt, "mutfade", "Mutation Fade", secCol[1]);
 
     natLoadButton.setTooltip ("Eigene Aufnahme laden: Audiodatei (wav, aiff, flac, mp3, ogg) oder Textdatei mit Zahlenwerten (csv, txt, dat).");
     natLoadButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a1e24));
@@ -227,13 +251,13 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     natFileLabel.setColour (juce::Label::textColourId, secCol[8]);
     natInfoLabel.setFont (juce::FontOptions (11.0f));
     natInfoLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
-    natInfoLabel.setMinimumHorizontalScale (1.0f);
+    natInfoLabel.setMinimumHorizontalScale (0.75f);
     addAndMakeVisible (natFileLabel);
     addAndMakeVisible (natInfoLabel);
     makeSeg (natPitchModeSeg, "natpitchmode", { "Varispeed", "Shifter" }, 8,
              "Pitch-Art fuer beide Naturdaten-Pitchregler. Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band, exakte Tonhoehe). Shifter: Tonhoehe aendert sich, das Tempo bleibt; sehr reine Toene koennen um einige Hz abweichen.");
 
-    setSize (1120, 812);
+    setSize (1120, 854);
     startTimerHz (30);
 }
 
@@ -324,11 +348,11 @@ void CombMutateEditor::resized()
     // Mod-Bus
     {
         const juce::Rectangle<int> f (440, 522, 676, 134);
-        frames.push_back ({ f, "MOD BUS  -  Huellkurve des Ausgangs, Abschwaecher mit Vorzeichen je Ziel", 7 });
+        frames.push_back ({ f, "MOD BUS  -  Huellkurve des Ausgangs, Range = Gesamtstaerke", 7 });
         modModeSeg->setBounds (f.getRight() - 8 - 300, f.getY() + 4, 300, 20);
         for (size_t i = 0; i < modKnobs.size(); ++i)
         {
-            juce::Rectangle<int> m (f.getX() + 8 + (int) i * 50, f.getY() + 30, 50, 98);
+            juce::Rectangle<int> m (f.getX() + 8 + (int) i * 47, f.getY() + 30, 47, 98);
             modKnobs[i].label.setBounds (m.removeFromTop (14));
             modKnobs[i].slider.setBounds (m);
         }
@@ -336,33 +360,35 @@ void CombMutateEditor::resized()
 
     // Naturdaten: Quelle, Ziel, Laden und fuenf Regler (Ziel: Amount, Drive Pitch; Ausgang: Mix, Mix Pitch, Mix Shift)
     {
-        const juce::Rectangle<int> f (24, 666, 1092, 136);
+        const juce::Rectangle<int> f (24, 666, 1092, 178);
         frames.push_back ({ f, "NATURE  -  Naturdaten als Anregung, Modulation oder Beimischung", 8 });
         natCaptionSrc = { f.getX() + 12, f.getY() + 22 };
-        natCaptionDst = { f.getX() + 356, f.getY() + 22 };
-        natSrcBox.setBounds (f.getX() + 12, f.getY() + 38, 232, 26);
-        natLoadButton.setBounds (f.getX() + 252, f.getY() + 38, 84, 26);
-        natDestBox.setBounds (f.getX() + 356, f.getY() + 38, 170, 26);
-        natFileLabel.setBounds (f.getX() + 12, f.getY() + 72, 336, 18);
-        natPitchModeSeg->setBounds (f.getX() + 356, f.getY() + 70, 170, 22);
-        natInfoLabel.setBounds (f.getX() + 12, f.getY() + 96, 514, 32);
-        // Reihenfolge: Ziel (Amount, Drive Pitch, Sens), Ausgang (Nat Mix, Mix Pitch, Mix Shift)
-        const size_t order[6] = { 17, 18, 22, 19, 20, 21 };
-        for (size_t i = 0; i < 6; ++i)
-            placeKnob (knobs[order[i]], { f.getX() + 540 + (int) i * 92, f.getY() + 20, 92, 112 });
+        natCaptionDst = { f.getX() + 12, f.getY() + 66 };
+        natSrcBox.setBounds (f.getX() + 12, f.getY() + 36, 232, 26);
+        natLoadButton.setBounds (f.getX() + 252, f.getY() + 36, 84, 26);
+        natDestBox.setBounds (f.getX() + 12, f.getY() + 80, 232, 26);
+        natPitchModeSeg->setBounds (f.getX() + 12, f.getY() + 112, 232, 22);
+        natFileLabel.setBounds (f.getX() + 12, f.getY() + 138, 324, 16);
+        natInfoLabel.setBounds (f.getX() + 12, f.getY() + 154, 324, 18);
+        // Reihenfolge: Ziel (Amount, Range, Drive Pitch, Sens), alle Wege (Pitch, Shift, Speed), Ausgang (Nat Mix)
+        const size_t order[8] = { 17, 23, 18, 22, 20, 21, 24, 19 };
+        for (size_t i = 0; i < 8; ++i)
+            placeKnob (knobs[order[i]], { f.getX() + 348 + (int) i * 92, f.getY() + 20, 92, 150 });
     }
 
     // Links unter der Matrix: Morph-Schalter, darunter Pitch-Modus und Clock
-    toggles[0].button.setBounds (64, 508, 170, 26);
-    toggles[1].button.setBounds (245, 508, 170, 26);
+    toggles[0].button.setBounds (64, 506, 170, 24);
+    toggles[1].button.setBounds (245, 506, 170, 24);
+    combFadeSlider.setBounds (64, 534, 170, 22);
+    mutFadeSlider.setBounds (245, 534, 170, 22);
     {
-        const juce::Rectangle<int> f (24, 548, 392, 108);
+        const juce::Rectangle<int> f (24, 566, 392, 90);
         frames.push_back ({ f, "PITCH MODE  -  CLOCK", 0 });
-        pitchModeSeg->setBounds (f.getX() + 12, f.getY() + 24, 170, 24);
-        quantSeg->setBounds (f.getX() + 190, f.getY() + 24, 190, 24);
-        toggles[5].button.setBounds (f.getX() + 12, f.getY() + 62, 100, 28);
-        bpmLabel.setBounds (f.getX() + 122, f.getY() + 62, 34, 28);
-        bpmSlider.setBounds (f.getX() + 156, f.getY() + 62, 228, 28);
+        pitchModeSeg->setBounds (f.getX() + 12, f.getY() + 20, 170, 24);
+        quantSeg->setBounds (f.getX() + 190, f.getY() + 20, 190, 24);
+        toggles[5].button.setBounds (f.getX() + 12, f.getY() + 54, 100, 28);
+        bpmLabel.setBounds (f.getX() + 122, f.getY() + 54, 34, 28);
+        bpmSlider.setBounds (f.getX() + 156, f.getY() + 54, 228, 28);
     }
 }
 
