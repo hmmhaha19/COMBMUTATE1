@@ -24,7 +24,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "Comb Mutate"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }      // MIDI-Controller (CC) steuern Parameter, auch ueber MIDI-Learn
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 10.0; }
 
@@ -47,6 +47,24 @@ public:
     // Rueckgabe: leer bei Erfolg, sonst eine kurze Fehlermeldung.
     juce::String loadNatureFile (const juce::File& file);
     juce::String getNatureFileName() const { return natFileName; }
+    // Anzeige (LEDs): Werte aus dem Audio-Thread, nur lesen
+    float getLedIn() const { return ledIn.load(); }
+    float getLedOut() const { return ledOut.load(); }
+    float getLedMod() const { return ledMod.load(); }
+    float getLedLeech() const { return ledLeech.load(); }
+    float getCombPosShown() const { return ledCombPos.load(); }
+    float getMutPosShown() const { return ledMutPos.load(); }
+    int getClockTicks() const { return ledClockTicks.load(); }
+
+    // MIDI-Learn: ein Controller (CC) pro Parameter, unabhaengig vom Host. Nur vom Message-Thread aufrufen.
+    void startMidiLearn (const juce::String& paramId);
+    void cancelMidiLearn() { learnIndex.store (-1); }
+    int getLearnIndex() const { return learnIndex.load(); }
+    juce::String getLearnParamId() const;
+    int getMidiCcFor (const juce::String& paramId) const;          // -1, wenn nicht belegt
+    void clearMidiMapping (const juce::String& paramId);
+    void clearAllMidiMappings();
+
     float getNatureModValue() const { return natModShown.load(); }         // wirksamer Modulationswert (-1..1) fuer die Anzeige
     int getNatureEventCount() const { return natEventCount.load(); }       // zaehlt erkannte Ereignisse (fuer die Anzeige)
     bool isNatureSourceReady (int index) const { return index >= 0 && index < nd::numSources && natReady[(size_t) index].load(); }
@@ -138,6 +156,17 @@ private:
     float natBurstEnv = 0.0f, natBurstCoef = 0.99f;
     std::atomic<int> natEventCount { 0 };
     std::atomic<float> natModShown { 0.0f };
+
+    // Anzeige und MIDI-Learn
+    std::atomic<float> ledIn { 0.0f }, ledOut { 0.0f }, ledMod { 0.0f }, ledLeech { 0.0f }, ledCombPos { 0.0f }, ledMutPos { 0.0f };
+    std::atomic<int> ledClockTicks { 0 };
+    double clockAcc = 0.0;
+    std::vector<juce::RangedAudioParameter*> allParams;
+    std::array<std::atomic<int>, 128> ccMap;                // CC-Nummer -> Index in allParams, -1 = frei
+    std::atomic<int> learnIndex { -1 };
+    int indexOfParam (const juce::String& id) const;
+    juce::String encodeMidiMap() const;
+    void decodeMidiMap (const juce::String& s);
     nd::PitchShifter natPsAL, natPsAR, natPsBL, natPsBR;    // Tonhoehenschieber nur fuer die Naturdaten (Tempo bleibt)
     juce::SmoothedValue<float> natSmAmt, natSmPitchA, natSmMix, natSmPitchB, natSmShift, natSmSpeed;
     float natEnv = 0.0f, natMean = 0.0f, natPeak = 0.001f, natCV = 0.0f, natTuneOct = 7.0f;

@@ -74,6 +74,23 @@ namespace
 
     const char* roman[9] = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX" };
 
+    // Leuchtdiode: dunkler Sockel, bei level > 0 Glut und Hof in der Farbe
+    void drawLed (juce::Graphics& g, juce::Point<float> c, float r, juce::Colour col, float level)
+    {
+        g.setColour (juce::Colour (0xff1c2026));
+        g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+        level = juce::jlimit (0.0f, 1.0f, level);
+        if (level > 0.03f)
+        {
+            g.setColour (col.withAlpha (0.28f * level));
+            g.fillEllipse (c.x - r * 2.0f, c.y - r * 2.0f, r * 4.0f, r * 4.0f);
+            g.setColour (col.withAlpha (0.25f + 0.75f * level));
+            g.fillEllipse (c.x - r * 0.85f, c.y - r * 0.85f, r * 1.7f, r * 1.7f);
+        }
+        g.setColour (juce::Colour (0xff3a424d));
+        g.drawEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f, 1.0f);
+    }
+
     void styleSlider (juce::Slider& s, juce::Colour col, int boxW, int boxH)
     {
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -257,12 +274,38 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     makeSeg (natPitchModeSeg, "natpitchmode", { "Varispeed", "Shifter" }, 8,
              "Pitch-Art fuer beide Naturdaten-Pitchregler. Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band, exakte Tonhoehe). Shifter: Tonhoehe aendert sich, das Tempo bleibt; sehr reine Toene koennen um einige Hz abweichen.");
 
+    // MIDI-Learn: jedem Bedienelement seinen Parameter zuordnen; Rechtsklick oeffnet das Menue
+    for (size_t i = 0; i < knobs.size(); ++i)    learnTargets.push_back ({ &knobs[i].slider, knobSpecs[i].id });
+    for (size_t i = 0; i < modKnobs.size(); ++i) learnTargets.push_back ({ &modKnobs[i].slider, modSpecs[i].id });
+    for (size_t i = 0; i < toggles.size(); ++i)  learnTargets.push_back ({ &toggles[i].button, toggleSpecs[i].id });
+    learnTargets.push_back ({ &bpmSlider, "bpm" });
+    learnTargets.push_back ({ &combFadeSlider, "combfade" });
+    learnTargets.push_back ({ &mutFadeSlider, "mutfade" });
+    learnTargets.push_back ({ pitchModeSeg.get(), "clockmode" });
+    learnTargets.push_back ({ quantSeg.get(), "quant" });
+    learnTargets.push_back ({ routeMutSeg.get(), "routemut" });
+    learnTargets.push_back ({ etchModeSeg.get(), "etchmode" });
+    learnTargets.push_back ({ routeEtchSeg.get(), "routeetch" });
+    learnTargets.push_back ({ routeRevSeg.get(), "routerev" });
+    learnTargets.push_back ({ modModeSeg.get(), "modmode" });
+    learnTargets.push_back ({ natPitchModeSeg.get(), "natpitchmode" });
+    learnTargets.push_back ({ &natSrcBox, "natsrc" });
+    learnTargets.push_back ({ &natDestBox, "natdest" });
+
+    watcher.onDown = [this] (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu()) showLearnMenu (e);
+        else if (proc.getLearnIndex() >= 0) proc.cancelMidiLearn();     // ein Klick bricht MIDI-Learn ab
+    };
+    addMouseListener (&watcher, true);
+
     setSize (1120, 854);
     startTimerHz (30);
 }
 
 CombMutateEditor::~CombMutateEditor()
 {
+    removeMouseListener (&watcher);
     setLookAndFeel (nullptr);
 }
 
@@ -345,6 +388,15 @@ void CombMutateEditor::resized()
     toggles[3].button.setBounds (colX[0] + 6, rowY[3] + 60, colW[0] - 12, 24);
     toggles[4].button.setBounds (colX[0] + 6, rowY[3] + 88, colW[0] - 12, 24);
 
+    // LED-Anzeigen: In, Out, Mod-Huellkurve, Leech, Freeze, Takt (Beschriftung links neben der LED)
+    leds.clear();
+    leds.push_back ({ { (float) (colX[2] + colW[2] - 18), (float) (rowY[0] + 11) }, 0, "IN" });
+    leds.push_back ({ { (float) (colX[4] + colW[4] - 18), (float) (rowY[3] + 11) }, 1, "OUT" });
+    leds.push_back ({ { 790.0f, 536.0f }, 2, "ENV" });
+    leds.push_back ({ { (float) (colX[3] + colW[3] - 18), (float) (rowY[0] + 11) }, 3, "ACT" });
+    leds.push_back ({ { (float) (colX[0] + colW[0] - 18), (float) (rowY[3] + 11) }, 4, "ON" });
+    leds.push_back ({ { 24.0f + 392.0f - 18.0f, 566.0f + 11.0f }, 5, "CLK" });
+
     // Mod-Bus
     {
         const juce::Rectangle<int> f (440, 522, 676, 134);
@@ -396,6 +448,26 @@ void CombMutateEditor::timerCallback()
 {
     updateLabels();
     repaint (juce::Rectangle<int> (matrixBounds).expanded (60, 70));
+
+    // LED-Anzeigen aktualisieren
+    {
+        auto getp = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
+        auto peak = [] (float& s, float v) { s = std::max (std::min (1.0f, v * 1.4f), s * 0.88f); if (s < 0.01f) s = 0.0f; };
+        peak (ledLevel[0], proc.getLedIn());
+        peak (ledLevel[1], proc.getLedOut());
+        ledLevel[2] += 0.4f * (proc.getLedMod() - ledLevel[2]);
+        ledLevel[3] += 0.3f * (proc.getLedLeech() - ledLevel[3]);
+        ledLevel[4] = getp ("freeze") >= 0.5f ? 1.0f : 0.0f;
+        const int ct = proc.getClockTicks();
+        if (ct != lastClockTicks) { lastClockTicks = ct; ledLevel[5] = getp ("clockmode") >= 0.5f ? 1.0f : 0.0f; }
+        else ledLevel[5] *= 0.8f;
+        combShown = proc.getCombPosShown();
+        mutShown = proc.getMutPosShown();
+        for (const auto& l : leds)
+            repaint ((int) l.pos.x - 40, (int) l.pos.y - 10, 56, 20);
+        if (proc.getLearnIndex() >= 0)
+            repaint();
+    }
 
     // Anzeige fuer erkannte Ereignisse der Naturdaten: leuchtet beim Ereignis auf und klingt aus
     const int ec = proc.getNatureEventCount();
@@ -568,6 +640,23 @@ void CombMutateEditor::paint (juce::Graphics& g)
         g.drawText (f.title, f.r.getX() + 10, f.r.getY() + 3, f.r.getWidth() - 20, 14, juce::Justification::centredLeft);
     }
 
+    // Pegel-, Huellkurven-, Freeze- und Takt-LEDs
+    for (const auto& l : leds)
+    {
+        juce::Colour col = secCol[5];
+        float lv = ledLevel[(size_t) l.kind];
+        if (l.kind == 0 || l.kind == 1)    // gruen, ab etwa -3 dB gelb, an der Grenze rot
+            col = lv > 0.95f ? juce::Colour (0xffff4d4d) : lv > 0.7f ? juce::Colour (0xffe8d03d) : juce::Colour (0xff6fbf73);
+        else if (l.kind == 2) col = secCol[7];
+        else if (l.kind == 3) col = secCol[4];
+        else if (l.kind == 4) col = secCol[6];
+        else col = secCol[0];
+        g.setColour (juce::Colours::grey);
+        g.setFont (juce::FontOptions (9.5f));
+        g.drawText (l.caption, (int) l.pos.x - 38, (int) l.pos.y - 6, 30, 12, juce::Justification::centredRight);
+        drawLed (g, l.pos, 4.5f, col, lv);
+    }
+
     g.setColour (secCol[8]);
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
     g.drawText ("SOURCE", natCaptionSrc.x, natCaptionSrc.y, 120, 14, juce::Justification::centredLeft);
@@ -638,6 +727,13 @@ void CombMutateEditor::paint (juce::Graphics& g)
         g.drawText (roman[i], matrixBounds.getX() - 34, (int) (by + (float) i * cell), 28, (int) cell, juce::Justification::centredRight);
     }
 
+    // Ring-LEDs wie am Original: die aktiven Kaemme und Mutationen leuchten, beim Ueberblenden anteilig
+    for (int i = 0; i < 9; ++i)
+    {
+        drawLed (g, { bx + ((float) i + 0.5f) * cell, (float) matrixBounds.getY() - 2.5f }, 3.0f, secCol[0], std::max (0.0f, 1.0f - std::abs (combShown - (float) i)));
+        drawLed (g, { (float) matrixBounds.getX() - 3.5f, by + ((float) i + 0.5f) * cell }, 3.0f, secCol[1], std::max (0.0f, 1.0f - std::abs (mutShown - (float) i)));
+    }
+
     // Matrix: X = Kammfilter, Y = Mutation
     for (int my = 0; my < 9; ++my)
         for (int cx = 0; cx < 9; ++cx)
@@ -663,6 +759,21 @@ void CombMutateEditor::paint (juce::Graphics& g)
     g.drawText (juce::String ("Mutation:  ") + cm::mutationName (mi), matrixBounds.getX(), matrixBounds.getBottom() + 32,
                 matrixBounds.getWidth(), 20, juce::Justification::centred);
 
+
+    // MIDI-Learn aktiv: Ziel rot umrahmen und Hinweis zeigen
+    const auto learnId = proc.getLearnParamId();
+    if (learnId.isNotEmpty())
+    {
+        const float pulse = 0.5f + 0.5f * std::sin ((float) juce::Time::getMillisecondCounter() * 0.012f);
+        juce::Rectangle<int> r;
+        for (const auto& t : learnTargets)
+            if (t.second == learnId) r = t.first->getBounds();
+        if (r.isEmpty() && (learnId == "comb" || learnId == "mutation")) r = matrixBounds;
+        g.setColour (juce::Colour (0xffff4d4d).withAlpha (0.4f + 0.6f * pulse));
+        g.drawRoundedRectangle (r.toFloat().expanded (3.0f), 6.0f, 2.0f);
+        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        g.drawText ("MIDI LEARN: Controller bewegen (Klick = Abbruch)", 190, 20, 240, 14, juce::Justification::centredLeft);
+    }
 }
 
 void CombMutateEditor::setParam (const char* id, float value)
@@ -680,9 +791,62 @@ void CombMutateEditor::setFromMouse (juce::Point<int> pt)
     setParam ("mutation", juce::jlimit (0.0f, 8.0f, my));
 }
 
+void CombMutateEditor::showLearnMenu (const juce::MouseEvent& e)
+{
+    juce::String id;
+    for (const auto& t : learnTargets)
+        if (t.first == e.originalComponent || t.first->isParentOf (e.originalComponent))
+        {
+            id = t.second;
+            break;
+        }
+
+    const bool inMatrix = id.isEmpty() && e.originalComponent == this && matrixBounds.contains (e.getPosition());
+    if (id.isEmpty() && ! inMatrix)
+        return;
+
+    juce::PopupMenu m;
+    if (inMatrix)
+    {
+        const int ccX = proc.getMidiCcFor ("comb"), ccY = proc.getMidiCcFor ("mutation");
+        m.addItem (1, "MIDI Learn: Comb (Matrix X)" + (ccX >= 0 ? juce::String ("   [CC ") + juce::String (ccX) + "]" : juce::String()));
+        m.addItem (2, "MIDI Learn: Mutation (Matrix Y)" + (ccY >= 0 ? juce::String ("   [CC ") + juce::String (ccY) + "]" : juce::String()));
+        m.addItem (3, "Clear mapping: Comb", ccX >= 0);
+        m.addItem (4, "Clear mapping: Mutation", ccY >= 0);
+    }
+    else
+    {
+        const int cc = proc.getMidiCcFor (id);
+        m.addItem (1, "MIDI Learn" + (cc >= 0 ? juce::String ("   [CC ") + juce::String (cc) + "]" : juce::String()));
+        m.addItem (3, "Clear MIDI mapping", cc >= 0);
+    }
+    m.addSeparator();
+    m.addItem (9, "Clear all MIDI mappings");
+
+    juce::Component::SafePointer<CombMutateEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, id, inMatrix] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& p = safe->proc;
+        if (r == 9) { p.clearAllMidiMappings(); return; }
+        if (inMatrix)
+        {
+            if (r == 1) p.startMidiLearn ("comb");
+            else if (r == 2) p.startMidiLearn ("mutation");
+            else if (r == 3) p.clearMidiMapping ("comb");
+            else if (r == 4) p.clearMidiMapping ("mutation");
+        }
+        else
+        {
+            if (r == 1) p.startMidiLearn (id);
+            else if (r == 3) p.clearMidiMapping (id);
+        }
+    });
+}
+
 void CombMutateEditor::mouseDown (const juce::MouseEvent& e)
 {
-    if (! matrixBounds.contains (e.getPosition()))
+    if (e.mods.isPopupMenu() || ! matrixBounds.contains (e.getPosition()))
         return;
 
     dragging = true;

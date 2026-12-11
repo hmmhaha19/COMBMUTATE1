@@ -98,6 +98,11 @@ CombMutateProcessor::CombMutateProcessor()
     pCombFade    = apvts.getRawParameterValue ("combfade");
     pMutFade     = apvts.getRawParameterValue ("mutfade");
 
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            allParams.push_back (rp);
+    for (auto& c : ccMap) c.store (-1);
+
     // Die zehn festen Naturdaten werden im Hintergrund berechnet (zusammen etwa eine halbe Sekunde)
     for (auto& r : natReady) r.store (false);
     natThread = std::thread ([this]
@@ -391,7 +396,7 @@ void CombMutateProcessor::prepareToPlay (double sr, int)
     }
 }
 
-void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -401,6 +406,26 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     for (int ch = numCh; ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
 
+    // --- MIDI-Controller: CC-Nachrichten steuern die zugeordneten Parameter; bei aktivem MIDI-Learn bindet der naechste CC
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        if (! m.isController()) continue;
+        const int cc = m.getControllerNumber();
+        if (cc < 0 || cc > 127) continue;
+
+        const int li = learnIndex.load();
+        if (li >= 0)
+        {
+            for (auto& c : ccMap) if (c.load() == li) c.store (-1);       // ein Controller pro Parameter
+            ccMap[(size_t) cc].store (li);
+            learnIndex.store (-1);
+        }
+        const int idx = ccMap[(size_t) cc].load();
+        if (idx >= 0 && idx < (int) allParams.size())
+            allParams[(size_t) idx]->setValueNotifyingHost ((float) m.getControllerValue() / 127.0f);
+    }
+
     // --- Clock-Modus: Tempo der DAW (Host Sync an), sonst der Parameter "Clock BPM"
     clockedNow = pClock->load() >= 0.5f;
     bpmNow = pBpm->load();
@@ -409,6 +434,15 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             if (auto pos = ph->getPosition())
                 if (auto b = pos->getBpm())
                     if (*b >= 20.0) bpmNow = *b;
+
+    // Taktanzeige: ein Zaehler pro Viertel, die Oberflaeche laesst die LED aufleuchten
+    clockAcc += numSamples;
+    const double beatSamples = 60.0 / juce::jmax (20.0, bpmNow) * sampleRate;
+    while (clockAcc >= beatSamples)
+    {
+        clockAcc -= beatSamples;
+        ledClockTicks.fetch_add (1);
+    }
 
     // --- Freeze-Edit: Kammwerte einrasten, Regler steuern die Schleife (weiche Uebernahme)
     const bool frozen = pFreeze->load() >= 0.5f;
@@ -492,6 +526,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         const float dt = (float) numSamples / (float) sampleRate;
         const float activity = juce::jlimit (0.0f, 1.0f, 0.5f * moveSum / juce::jmax (dt, 1e-4f));
+        ledLeech.store (activity);
         float remaining = dt;
         while (remaining > 0.0f)
         {
@@ -517,6 +552,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     auto* left  = buffer.getWritePointer (0);
     auto* right = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
 
+    float inPk = 0.0f, outPk = 0.0f;                       // Spitzenwerte dieses Blocks fuer die LEDs
     for (int n = 0; n < numSamples; ++n)
     {
         p.comb     = sm[smComb].getNextValue();
@@ -543,6 +579,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         float inL = left[n] * inGain;
         float inR = right != nullptr ? right[n] * inGain : inL;
+        inPk = std::max (inPk, std::max (std::abs (inL), std::abs (inR)));
 
         const float amtS = natSmAmt.getNextValue(), pitchA = natSmPitchA.getNextValue();
         const float mixS = natSmMix.getNextValue(), pitchB = natSmPitchB.getNextValue(), shiftS = natSmShift.getNextValue();
@@ -623,6 +660,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         left[n] = outL * outGain;
         if (right != nullptr) right[n] = outR * outGain;
+        outPk = std::max (outPk, std::max (std::abs (left[n]), right != nullptr ? std::abs (right[n]) : 0.0f));
 
         // Mod-Bus: Huellkurve des Ausgangs (wirkt ab dem naechsten Block auf die Ziele)
         modEnvValue = modEnv.process (std::max (std::abs (left[n]), right != nullptr ? std::abs (right[n]) : 0.0f),
@@ -630,13 +668,20 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
 
     if (natDrive && natDestNow == ndTune) natTuneOct = natTracker.octave();
+    ledIn.store (inPk);
+    ledOut.store (outPk);
+    ledMod.store (modEnvValue);
+    ledCombPos.store (sm[smComb].getCurrentValue());
+    ledMutPos.store (sm[smMut].getCurrentValue());
     natModShown.store (natAmtNow > 0.0f ? juce::jlimit (-1.0f, 1.0f, natCV * natAmtNow * (natRm * natRm * 2.0f)) : 0.0f);
     if (natSlot >= 0) userAudioSlot.store (-1);
 }
 
 void CombMutateProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+    state.setProperty ("midimap", encodeMidiMap(), nullptr);       // MIDI-Learn-Zuordnungen
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
@@ -646,12 +691,77 @@ void CombMutateProcessor::setStateInformation (const void* data, int sizeInBytes
         if (xml->hasTagName (apvts.state.getType()))
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            decodeMidiMap (apvts.state.getProperty ("midimap").toString());
 
             // Eigene Aufnahme: nur der Dateipfad liegt im Projekt, die Datei wird neu geladen
             const juce::File f (apvts.state.getProperty ("natfile").toString());
             if (f.existsAsFile() && f.getFileName() != natFileName)
                 loadNatureFile (f);
         }
+}
+
+// ----- MIDI-Learn --------------------------------------------------------------------------------
+
+int CombMutateProcessor::indexOfParam (const juce::String& id) const
+{
+    for (size_t i = 0; i < allParams.size(); ++i)
+        if (allParams[i]->paramID == id)
+            return (int) i;
+    return -1;
+}
+
+void CombMutateProcessor::startMidiLearn (const juce::String& paramId) { learnIndex.store (indexOfParam (paramId)); }
+
+juce::String CombMutateProcessor::getLearnParamId() const
+{
+    const int i = learnIndex.load();
+    return (i >= 0 && i < (int) allParams.size()) ? allParams[(size_t) i]->paramID : juce::String();
+}
+
+int CombMutateProcessor::getMidiCcFor (const juce::String& paramId) const
+{
+    const int i = indexOfParam (paramId);
+    if (i < 0) return -1;
+    for (int cc = 0; cc < 128; ++cc)
+        if (ccMap[(size_t) cc].load() == i) return cc;
+    return -1;
+}
+
+void CombMutateProcessor::clearMidiMapping (const juce::String& paramId)
+{
+    const int i = indexOfParam (paramId);
+    if (i < 0) return;
+    for (auto& c : ccMap) if (c.load() == i) c.store (-1);
+}
+
+void CombMutateProcessor::clearAllMidiMappings()
+{
+    for (auto& c : ccMap) c.store (-1);
+}
+
+juce::String CombMutateProcessor::encodeMidiMap() const
+{
+    juce::String s;
+    for (int cc = 0; cc < 128; ++cc)
+    {
+        const int i = ccMap[(size_t) cc].load();
+        if (i >= 0 && i < (int) allParams.size())
+            s << cc << "=" << allParams[(size_t) i]->paramID << ";";
+    }
+    return s;
+}
+
+void CombMutateProcessor::decodeMidiMap (const juce::String& s)
+{
+    for (auto& c : ccMap) c.store (-1);
+    for (const auto& tok : juce::StringArray::fromTokens (s, ";", ""))
+    {
+        const int eq = tok.indexOfChar ('=');
+        if (eq <= 0) continue;
+        const int cc = tok.substring (0, eq).getIntValue();
+        const int idx = indexOfParam (tok.substring (eq + 1));
+        if (cc >= 0 && cc < 128 && idx >= 0) ccMap[(size_t) cc].store (idx);
+    }
 }
 
 juce::String CombMutateProcessor::loadNatureFile (const juce::File& file)

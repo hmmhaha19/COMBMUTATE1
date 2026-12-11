@@ -57,6 +57,21 @@ public:
     }
 };
 
+// Regler und Schalter, die einen Rechtsklick nicht als Bedienung auswerten (Rechtsklick oeffnet das MIDI-Learn-Menue)
+struct LearnSlider : juce::Slider
+{
+    void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDown (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDrag (e); }
+    void mouseUp   (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseUp (e); }
+};
+
+struct LearnButton : juce::TextButton
+{
+    void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseDown (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseDrag (e); }
+    void mouseUp   (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseUp (e); }
+};
+
 // Umschalter mit mehreren Feldern (z. B. PRE | MID | POST), haengt direkt an einem Parameter
 class Segmented : public juce::Component, public juce::SettableTooltipClient
 {
@@ -100,6 +115,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.mods.isPopupMenu()) return;      // Rechtsklick = MIDI-Learn-Menue
         const int n = labels.size();
         if (n == 0) return;
         const int i = juce::jlimit (0, n - 1, e.x * n / juce::jmax (1, getWidth()));
@@ -131,6 +147,7 @@ private:
     void setFromMouse (juce::Point<int> p);
     void setParam (const char* id, float value);
     void updateLabels();
+    void showLearnMenu (const juce::MouseEvent& e);       // Rechtsklick: MIDI-Learn
     juce::String pitchText (float v) const;               // Anzeige des Pitch-Reglers je nach Modus
     double pitchFromText (const juce::String& t) const;   // Eingabe per Tastatur
 
@@ -138,14 +155,14 @@ private:
 
     struct Knob
     {
-        juce::Slider slider;
+        LearnSlider slider;
         juce::Label label, hint;
         std::unique_ptr<Apvts::SliderAttachment> attachment;
     };
 
     struct Toggle
     {
-        juce::TextButton button;
+        LearnButton button;
         std::unique_ptr<Apvts::ButtonAttachment> attachment;
     };
 
@@ -182,13 +199,26 @@ private:
     bool lastNatReady = false;
     juce::String lastNatFile;
 
-    juce::Slider bpmSlider;
-    juce::Slider combFadeSlider, mutFadeSlider;      // Ueberblendtiefe der Matrix
+    LearnSlider bpmSlider;
+    LearnSlider combFadeSlider, mutFadeSlider;      // Ueberblendtiefe der Matrix
     std::unique_ptr<Apvts::SliderAttachment> combFadeAtt, mutFadeAtt;
     juce::Label bpmLabel;
     std::unique_ptr<Apvts::SliderAttachment> bpmAttachment;
 
     std::unique_ptr<Segmented> pitchModeSeg, quantSeg, routeMutSeg, routeRevSeg, routeEtchSeg, etchModeSeg, modModeSeg;
+
+    // LED-Anzeigen (wie am Original) und MIDI-Learn
+    struct LedSpot { juce::Point<float> pos; int kind; const char* caption; };
+    std::vector<LedSpot> leds;                              // 0 In, 1 Out, 2 Mod-Huellkurve, 3 Leech, 4 Freeze, 5 Takt
+    float ledLevel[6] = { 0, 0, 0, 0, 0, 0 };
+    float combShown = 0.0f, mutShown = 0.0f;
+    int lastClockTicks = 0;
+    std::vector<std::pair<juce::Component*, juce::String>> learnTargets;
+    struct Watcher : juce::MouseListener
+    {
+        std::function<void (const juce::MouseEvent&)> onDown;
+        void mouseDown (const juce::MouseEvent& e) override { if (onDown) onDown (e); }
+    } watcher;
 
     bool lastEdit = false, lastClock = false, lastHost = false;
     int lastQuant = -1, lastCombIdx = -1, lastMutIdx = -1;
