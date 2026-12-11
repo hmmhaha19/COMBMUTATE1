@@ -448,6 +448,7 @@ void CombMutateEditor::timerCallback()
 {
     updateLabels();
     repaint (juce::Rectangle<int> (matrixBounds).expanded (60, 70));
+    if (proc.getMidiEventCount() != lastMidiShown) { lastMidiShown = proc.getMidiEventCount(); repaint (24, 58, 400, 14); }
 
     // LED-Anzeigen aktualisieren
     {
@@ -759,6 +760,27 @@ void CombMutateEditor::paint (juce::Graphics& g)
     g.drawText (juce::String ("Mutation:  ") + cm::mutationName (mi), matrixBounds.getX(), matrixBounds.getBottom() + 32,
                 matrixBounds.getWidth(), 20, juce::Justification::centred);
 
+
+    // MIDI-Monitor: zeigt die zuletzt im Plugin angekommene MIDI-Nachricht (kommt nichts an, muss der Host MIDI zum Plugin leiten)
+    {
+        const int n = proc.getMidiEventCount();
+        const int p = proc.getLastMidiPacked();
+        juce::String t = "MIDI-Eingang: ";
+        if (n == 0) t << "noch nichts empfangen";
+        else
+        {
+            const int type = (p >> 24) & 0xff, ch = (p >> 16) & 0xff, num = (p >> 8) & 0xff, val = p & 0xff;
+            if (type == 1)      t << "CC " << num << " = " << val << "  (Kanal " << ch << ")";
+            else if (type == 2) t << "Note " << num << " an  (Kanal " << ch << ")";
+            else if (type == 5) t << "Note " << num << " aus  (Kanal " << ch << ")";
+            else if (type == 3) t << "Pitchbend  (Kanal " << ch << ")";
+            else                t << "andere Nachricht";
+            t << "   [" << n << "]";
+        }
+        g.setColour (n == 0 ? juce::Colour (0xff7a828c) : juce::Colour (0xff7bd88f));
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (t, 24, 58, 400, 14, juce::Justification::centredLeft);
+    }
 
     // MIDI-Learn aktiv: Ziel rot umrahmen und Hinweis zeigen
     const auto learnId = proc.getLearnParamId();

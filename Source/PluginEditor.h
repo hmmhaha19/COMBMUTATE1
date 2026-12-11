@@ -220,6 +220,7 @@ private:
         void mouseDown (const juce::MouseEvent& e) override { if (onDown) onDown (e); }
     } watcher;
 
+    int lastMidiShown = 0;
     bool lastEdit = false, lastClock = false, lastHost = false;
     int lastQuant = -1, lastCombIdx = -1, lastMutIdx = -1;
 

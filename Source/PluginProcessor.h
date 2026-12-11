@@ -9,7 +9,8 @@
 #include "CombMutateDSP.h"
 #include "NatureData.h"
 
-class CombMutateProcessor : public juce::AudioProcessor
+class CombMutateProcessor : public juce::AudioProcessor,
+                            private juce::Timer
 {
 public:
     CombMutateProcessor();
@@ -65,11 +66,19 @@ public:
     void clearMidiMapping (const juce::String& paramId);
     void clearAllMidiMappings();
 
+    // MIDI-Monitor: zeigt im Editor, ob und welche MIDI-Nachrichten im Plugin ankommen (Diagnose fuer FL Studio)
+    int getMidiEventCount() const { return midiEventCount.load(); }
+    int getLastMidiPacked() const { return lastMidiPacked.load(); }    // Typ<<24 | Kanal<<16 | Nummer<<8 | Wert
+
     float getNatureModValue() const { return natModShown.load(); }         // wirksamer Modulationswert (-1..1) fuer die Anzeige
     int getNatureEventCount() const { return natEventCount.load(); }       // zaehlt erkannte Ereignisse (fuer die Anzeige)
     bool isNatureSourceReady (int index) const { return index >= 0 && index < nd::numSources && natReady[(size_t) index].load(); }
 
 private:
+    void timerCallback() override;                                 // setzt per MIDI empfangene Werte im Message-Thread (Host-Benachrichtigung)
+    std::unique_ptr<std::atomic<float>[]> pendingCc;               // je Parameter: neuer normalisierter Wert oder -1
+    std::atomic<int> midiEventCount { 0 }, lastMidiPacked { 0 };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // Index der geglaetteten Parameter

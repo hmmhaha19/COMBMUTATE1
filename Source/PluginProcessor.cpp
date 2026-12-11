@@ -103,6 +103,10 @@ CombMutateProcessor::CombMutateProcessor()
             allParams.push_back (rp);
     for (auto& c : ccMap) c.store (-1);
 
+    pendingCc = std::make_unique<std::atomic<float>[]> (allParams.size());
+    for (size_t i = 0; i < allParams.size(); ++i) pendingCc[i].store (-1.0f);
+    startTimerHz (60);
+
     // Die zehn festen Naturdaten werden im Hintergrund berechnet (zusammen etwa eine halbe Sekunde)
     for (auto& r : natReady) r.store (false);
     natThread = std::thread ([this]
@@ -117,6 +121,7 @@ CombMutateProcessor::CombMutateProcessor()
 
 CombMutateProcessor::~CombMutateProcessor()
 {
+    stopTimer();
     if (natThread.joinable())
         natThread.join();
 }
@@ -222,7 +227,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
         add ("natamt", "Nature Amount", 0.0f, 1.0f, 0.5f);
         add ("natpitch", "Nature Pitch", -24.0f, 24.0f, 0.0f, A().withStringFromValueFunction (semis));
         add ("natmix", "Nature Mix", 0.0f, 1.0f, 0.0f);
-        add ("natmixpitch", "Nature Pitch", -36.0f, 36.0f, 0.0f, A().withStringFromValueFunction (semis));
+        add ("natmixpitch", "Nature Mix Pitch", -36.0f, 36.0f, 0.0f, A().withStringFromValueFunction (semis));
         add ("natmixshift", "Nature Shift", -400.0f, 400.0f, 0.0f,
              A().withStringFromValueFunction ([] (float v, int) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (juce::roundToInt (v)) + " Hz"; }));
         // Varispeed: Tonhoehe und Tempo aendern sich zusammen (wie ein Band). Shifter: Tonhoehe aendert sich, das Tempo bleibt.
@@ -406,12 +411,21 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     for (int ch = numCh; ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
 
-    // --- MIDI-Controller: CC-Nachrichten steuern die zugeordneten Parameter; bei aktivem MIDI-Learn bindet der naechste CC
+    // --- MIDI: Monitor und Controller. CC-Nachrichten steuern die zugeordneten Parameter; bei aktivem MIDI-Learn bindet der naechste CC.
+    // Die Werte werden hier nur abgelegt; die Meldung an den Host (setValueNotifyingHost) passiert im Message-Thread (timerCallback).
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
-        if (! m.isController()) continue;
-        const int cc = m.getControllerNumber();
+        int type = 4, number = 0, value = 0;
+        if (m.isController())        { type = 1; number = m.getControllerNumber(); value = m.getControllerValue(); }
+        else if (m.isNoteOn())       { type = 2; number = m.getNoteNumber();       value = m.getVelocity(); }
+        else if (m.isNoteOff())      { type = 5; number = m.getNoteNumber();       value = 0; }
+        else if (m.isPitchWheel())   { type = 3; number = 0;                       value = m.getPitchWheelValue() >> 7; }
+        lastMidiPacked.store ((type << 24) | ((m.getChannel() & 0xff) << 16) | ((number & 0xff) << 8) | (value & 0xff));
+        midiEventCount.fetch_add (1);
+
+        if (type != 1) continue;
+        const int cc = number;
         if (cc < 0 || cc > 127) continue;
 
         const int li = learnIndex.load();
@@ -423,7 +437,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
         const int idx = ccMap[(size_t) cc].load();
         if (idx >= 0 && idx < (int) allParams.size())
-            allParams[(size_t) idx]->setValueNotifyingHost ((float) m.getControllerValue() / 127.0f);
+            pendingCc[(size_t) idx].store ((float) value / 127.0f);
     }
 
     // --- Clock-Modus: Tempo der DAW (Host Sync an), sonst der Parameter "Clock BPM"
@@ -701,6 +715,16 @@ void CombMutateProcessor::setStateInformation (const void* data, int sizeInBytes
 }
 
 // ----- MIDI-Learn --------------------------------------------------------------------------------
+
+void CombMutateProcessor::timerCallback()
+{
+    for (size_t i = 0; i < allParams.size(); ++i)
+    {
+        const float v = pendingCc[i].exchange (-1.0f);
+        if (v >= 0.0f)
+            allParams[i]->setValueNotifyingHost (v);
+    }
+}
 
 int CombMutateProcessor::indexOfParam (const juce::String& id) const
 {
