@@ -209,7 +209,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout CombMutateProcessor::createL
         src.add ("Own Recording");
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natsrc", 1 }, "Nature Source", src, 0));
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "natdest", 1 }, "Nature Target",
-                                                                  juce::StringArray { "Off", "Excite", "Tune", "Pitch", "Feed", "Mutation", "Comb", "Matter", "Trigger" }, 0));
+                                                                  juce::StringArray { "Off", "Excite", "Tune", "Trigger",
+                                                                                      "Comb (Matrix X)", "Mutation (Matrix Y)", "Pitch", "Feed", "Orbit", "Matter", "Ebb", "Flow", "Rend", "Bind",
+                                                                                      "Etch", "Q", "Melt", "Seep", "Leech", "Mix", "In Lvl", "Out Lvl", "Bank Clip",
+                                                                                      "Rend + Bind", "Ebb + Flow" }, 0));
         auto semis = [] (float v, int) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (v, 1) + " st"; };
         add ("natamt", "Nature Amount", 0.0f, 1.0f, 0.5f);
         add ("natpitch", "Nature Pitch", -24.0f, 24.0f, 0.0f, A().withStringFromValueFunction (semis));
@@ -287,18 +290,31 @@ float CombMutateProcessor::targetFor (int i) const
     {
         const float rm = pNatRange->load();
         const float cv = natCV * natAmtNow * (rm * rm * 2.0f);   // Range: 0,71 entspricht dem frueheren festen Hub
+        const int nd_ = natDestNow;
         switch (i)
         {
-            case smPitch:  if (natDestNow == 2 && ! clockedNow) v += (natTuneOct - v) * natAmtNow;   // Kamm folgt der Tonhoehe der Daten
-                           else if (natDestNow == 3) v += cv * 2.0f; break;
-            case smFeed:   if (natDestNow == 4) v += cv * 0.6f; break;
-            case smRend:   if (natDestNow == 5) v += cv * 0.5f; break;
-            case smBind:   if (natDestNow == 5) v -= cv * 0.5f; break;
-            case smEbb:    if (natDestNow == 6) v += cv * 0.5f; break;
-            case smFlow:   if (natDestNow == 6) v -= cv * 0.5f; break;
-            case smMatter: if (natDestNow == 7) v += cv * 0.8f; break;
+            case smComb:   if (nd_ == ndComb)   v += cv * 3.0f; break;
+            case smMut:    if (nd_ == ndMut)    v += cv * 3.0f; break;
+            case smPitch:  if (nd_ == ndTune && ! clockedNow) v += (natTuneOct - v) * natAmtNow;   // Kamm folgt der Tonhoehe der Daten
+                           else if (nd_ == ndPitch) v += cv * 2.0f; break;
+            case smFeed:   if (nd_ == ndFeed)   v += cv * 0.6f; break;
+            case smOrbit:  if (nd_ == ndOrbit)  v += cv * 0.5f; break;
+            case smMatter: if (nd_ == ndMatter) v += cv * 0.8f; break;
+            case smEbb:    if (nd_ == ndEbb || nd_ == ndEbbFlow) v += cv * 0.5f; break;
+            case smFlow:   if (nd_ == ndFlow) v += cv * 0.5f; else if (nd_ == ndEbbFlow) v -= cv * 0.5f; break;
+            case smRend:   if (nd_ == ndRend || nd_ == ndRendBind) v += cv * 0.5f; break;
+            case smBind:   if (nd_ == ndBind) v += cv * 0.5f; else if (nd_ == ndRendBind) v -= cv * 0.5f; break;
+            case smEtch:   if (nd_ == ndEtch)   v += cv * 0.8f; break;
+            case smQ:      if (nd_ == ndQ)      v += cv * 0.5f; break;
+            case smMelt:   if (nd_ == ndMelt)   v += cv * 0.8f; break;
+            case smSeep:   if (nd_ == ndSeep)   v += cv * 0.5f; break;
+            case smMix:    if (nd_ == ndMix)    v = juce::jlimit (0.0f, 1.0f, v + cv * 0.5f); break;
+            case smIn:     if (nd_ == ndIn)     v = juce::jlimit (-18.0f, 18.0f, v + cv * 9.0f); break;
+            case smOut:    if (nd_ == ndOut)    v = juce::jlimit (-24.0f, 12.0f, v + cv * 9.0f); break;
+            case smClip:   if (nd_ == ndClip)   v = juce::jlimit (0.0f, 1.0f, v + cv * 0.5f); break;
             default: break;
         }
+        if (i == smComb || i == smMut) v = juce::jlimit (0.0f, 8.0f, v);
     }
 
     // Leech (elf Ziele) und Mod-Bus (13 Ziele, Huellkurve mal Abschwaecher mit Vorzeichen); Mix und Pegel bleiben unberuehrt
@@ -441,11 +457,13 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
     }
     const bool natOn = natData != nullptr && natN > 8;
-    natDestNow = juce::jlimit (0, 8, (int) pNatDest->load());
+    natDestNow = juce::jlimit (0, (int) numNatDest - 1, (int) pNatDest->load());
     const float natSensNow = pNatSens->load();
     const bool natDrive = natOn && natDestNow != 0 && pNatAmt->load() > 0.0001f;
     const bool natMixOn = natOn && pNatMix->load() > 0.0001f;
     natAmtNow = natDrive ? pNatAmt->load() : 0.0f;
+    const float natRm = pNatRange->load();
+    const float natLeechAdd = (natAmtNow > 0.0f && natDestNow == ndLeech) ? natCV * natAmtNow * (natRm * natRm * 2.0f) * 0.8f : 0.0f;
     if (! natDrive) natCV = 0.0f;
     natSmAmt.setTargetValue (pNatAmt->load());
     natSmPitchA.setTargetValue (pNatPitch->load());
@@ -478,7 +496,7 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         while (remaining > 0.0f)
         {
             const float chunk = juce::jmin (remaining, 0.05f);
-            leech.step (chunk, juce::jlimit (-1.0f, 1.0f, pLeech->load() + modEnvValue * modDepth (pModAmt[10]->load())), env, activity);
+            leech.step (chunk, juce::jlimit (-1.0f, 1.0f, pLeech->load() + modEnvValue * modDepth (pModAmt[10]->load()) + natLeechAdd), env, activity);
             remaining -= chunk;
         }
         for (size_t j = 0; j < leechMod.size(); ++j) leechMod[j] = leech.mod[j];
@@ -561,9 +579,9 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             if (const float ev = natDet.process (mono, natSensNow); ev > 0.0f)
             {
                 natEventCount.fetch_add (1);
-                if (natDestNow == 8) natBurstEnv = ev;
+                if (natDestNow == ndTrigger) natBurstEnv = ev;
             }
-            if (natDestNow == 8 && natBurstEnv > 1.0e-3f)
+            if (natDestNow == ndTrigger && natBurstEnv > 1.0e-3f)
             {
                 const float g = amtS * 0.8f * natBurstEnv;
                 inL += (float) (natNoise.uni() * 2.0 - 1.0) * g;
@@ -611,7 +629,8 @@ void CombMutateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                                       (int) pModMode->load(), sampleRate);
     }
 
-    if (natDrive && natDestNow == 2) natTuneOct = natTracker.octave();
+    if (natDrive && natDestNow == ndTune) natTuneOct = natTracker.octave();
+    natModShown.store (natAmtNow > 0.0f ? juce::jlimit (-1.0f, 1.0f, natCV * natAmtNow * (natRm * natRm * 2.0f)) : 0.0f);
     if (natSlot >= 0) userAudioSlot.store (-1);
 }
 

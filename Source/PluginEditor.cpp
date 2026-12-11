@@ -202,7 +202,7 @@ CombMutateEditor::CombMutateEditor (CombMutateProcessor& p)
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter ("natdest")))
         natDestBox.addItemList (c->choices, 1);
     natSrcBox.setTooltip ("Quelle: zehn feste Naturdaten (rechnerisch nachgebildet und hoerbar gemacht) oder eine eigene Aufnahme.");
-    natDestBox.setTooltip ("Ziel: Excite = Daten speisen den Kamm. Tune = Kamm folgt der Tonhoehe der Daten. Pitch, Feed, Mutation, Comb, Matter = Huellkurve der Daten moduliert den Parameter. Trigger = jedes erkannte Ereignis (Blitz, Beben, Anschlag) loest einen Impuls im Kamm aus. Off = Daten nur beimischen.");
+    natDestBox.setTooltip ("Ziel: Excite = Daten speisen den Kamm. Tune = Kamm folgt der Tonhoehe der Daten. Alle uebrigen Eintraege (Comb, Mutation, Pitch, Feed, Orbit, Matter, Ebb, Flow, Rend, Bind, Etch, Q, Melt, Seep, Leech, Mix, In Lvl, Out Lvl, Bank Clip, Rend + Bind, Ebb + Flow) = Huellkurve der Daten moduliert diesen Parameter; Amount und Range bestimmen den Hub. Trigger = jedes erkannte Ereignis (Blitz, Beben, Anschlag) loest einen Impuls im Kamm aus. Off = Daten nur beimischen.");
     addAndMakeVisible (natSrcBox);
     addAndMakeVisible (natDestBox);
     natSrcAtt = std::make_unique<Apvts::ComboBoxAttachment> (proc.apvts, "natsrc", natSrcBox);
@@ -403,8 +403,11 @@ void CombMutateEditor::timerCallback()
     if (ec != lastEventCount) { lastEventCount = ec; eventGlow = 1.0f; }
     else eventGlow *= 0.82f;
     if (eventGlow < 0.02f) eventGlow = 0.0f;
-    if (eventGlow != before)
-        repaint (natCaptionDst.x + 84, natCaptionDst.y - 2, 70, 18);
+    const float mvBefore = modShown;
+    modShown += 0.4f * (proc.getNatureModValue() - modShown);
+    if (std::abs (modShown) < 0.01f) modShown = 0.0f;
+    if (eventGlow != before || modShown != mvBefore)
+        repaint (natCaptionDst.x + 84, natCaptionDst.y - 2, 230, 18);
 }
 
 // Bei eingefrorener Schleife mit sichtbarer Edit-Seite steuern fuenf Regler die Schleife;
@@ -577,6 +580,20 @@ void CombMutateEditor::paint (juce::Graphics& g)
     {
         g.setColour (secCol[8].withAlpha (eventGlow));
         g.fillEllipse ((float) (natCaptionDst.x + 140), (float) (natCaptionDst.y + 2), 10.0f, 10.0f);
+    }
+
+    // Anzeige der wirksamen Modulation (Mitte = 0): zeigt, ob und wie stark die Daten das gewaehlte Ziel gerade bewegen
+    {
+        const float bx2 = (float) (natCaptionDst.x + 190), by2 = (float) (natCaptionDst.y + 2), bw = 70.0f, bh = 10.0f;
+        g.setColour (juce::Colours::grey);
+        g.drawText ("MOD", natCaptionDst.x + 160, natCaptionDst.y, 30, 14, juce::Justification::centredLeft);
+        g.setColour (juce::Colour (0xff2a3038));
+        g.fillRect (bx2, by2, bw, bh);
+        g.setColour (secCol[8]);
+        const float mid = bx2 + bw * 0.5f, len = modShown * bw * 0.5f;
+        g.fillRect (juce::jmin (mid, mid + len), by2, std::abs (len), bh);
+        g.setColour (juce::Colours::white.withAlpha (0.5f));
+        g.fillRect (mid - 0.5f, by2, 1.0f, bh);
     }
 
     // Grosse Beschriftung wie auf dem Panel

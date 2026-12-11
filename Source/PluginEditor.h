@@ -178,7 +178,7 @@ private:
     std::unique_ptr<Segmented> natPitchModeSeg;
     int lastNatSrc = -1;
     int lastEventCount = 0;
-    float eventGlow = 0.0f;
+    float eventGlow = 0.0f, modShown = 0.0f;
     bool lastNatReady = false;
     juce::String lastNatFile;
 

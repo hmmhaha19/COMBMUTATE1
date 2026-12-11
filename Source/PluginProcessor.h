@@ -47,6 +47,7 @@ public:
     // Rueckgabe: leer bei Erfolg, sonst eine kurze Fehlermeldung.
     juce::String loadNatureFile (const juce::File& file);
     juce::String getNatureFileName() const { return natFileName; }
+    float getNatureModValue() const { return natModShown.load(); }         // wirksamer Modulationswert (-1..1) fuer die Anzeige
     int getNatureEventCount() const { return natEventCount.load(); }       // zaehlt erkannte Ereignisse (fuer die Anzeige)
     bool isNatureSourceReady (int index) const { return index >= 0 && index < nd::numSources && natReady[(size_t) index].load(); }
 
@@ -56,6 +57,11 @@ private:
     // Index der geglaetteten Parameter
     enum Sm { smComb, smMut, smPitch, smFeed, smOrbit, smMatter, smEbb, smFlow, smRend, smBind,
               smEtch, smQ, smMelt, smSeep, smMix, smIn, smOut, smClip, numSm };
+
+    // Ziele der Naturdaten (Reihenfolge wie im Auswahlfeld)
+    enum NatDest { ndOff, ndExcite, ndTune, ndTrigger,
+                   ndComb, ndMut, ndPitch, ndFeed, ndOrbit, ndMatter, ndEbb, ndFlow, ndRend, ndBind,
+                   ndEtch, ndQ, ndMelt, ndSeep, ndLeech, ndMix, ndIn, ndOut, ndClip, ndRendBind, ndEbbFlow, numNatDest };
 
     static const char* idFor (int i);
     float targetFor (int i) const;
@@ -131,6 +137,7 @@ private:
     nd::Rng natNoise { 2024 };
     float natBurstEnv = 0.0f, natBurstCoef = 0.99f;
     std::atomic<int> natEventCount { 0 };
+    std::atomic<float> natModShown { 0.0f };
     nd::PitchShifter natPsAL, natPsAR, natPsBL, natPsBR;    // Tonhoehenschieber nur fuer die Naturdaten (Tempo bleibt)
     juce::SmoothedValue<float> natSmAmt, natSmPitchA, natSmMix, natSmPitchB, natSmShift, natSmSpeed;
     float natEnv = 0.0f, natMean = 0.0f, natPeak = 0.001f, natCV = 0.0f, natTuneOct = 7.0f;
