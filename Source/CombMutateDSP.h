@@ -1958,7 +1958,7 @@ public:
 
         const float cg = 1.0f - 0.6f * std::min (std::abs (F.g), 1.0f);
         // Kaemme auf gleichen Pegel trimmen (gemessen mit Rauschen und Impulsen bei Feed 0,3) und leistungsnah ueberblenden
-        static const float combTrim[numCombs] = { 0.99f, 1.44f, 0.81f, 0.85f, 1.23f, 1.43f, 0.88f, 0.99f, 0.93f };
+        static const float combTrim[numCombs] = { 0.99f, 1.44f, 1.15f, 1.20f, 1.23f, 1.43f, 0.88f, 0.99f, 0.93f };
         const float th = 0.5f * pi * cf;
         const float wA = (0.5f * (1.0f - cf) + 0.5f * std::cos (th)) * combTrim[ci];
         const float wB = (0.5f * cf + 0.5f * std::sin (th)) * combTrim[ci + 1];
